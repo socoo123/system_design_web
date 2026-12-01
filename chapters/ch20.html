@@ -6,7 +6,20 @@
   <title>Ch20 · 分布式消息队列</title>
   <link rel="icon" href="../favicon.ico" sizes="48x48">
   <link rel="stylesheet" href="../assets/css/style.css">
-  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261120-3">
+  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261201">
+  <style>
+    #ch20 .mq-state text { font: 600 22px var(--sans); fill: rgb(var(--fg-strong)); text-anchor: middle; }
+    #ch20 .mq-state .sub { font-size: 19px; }
+    #ch20 .mq-state .left { text-anchor: start; }
+    #ch20 .mq-state rect { stroke-width: 2; }
+    #ch20 .mq-state .sand { fill: #C9AD8152; stroke: #968371; }
+    #ch20 .mq-state .buffer, #ch20 .mq-state .pause { fill: #9F9CB74D; stroke: #858396; }
+    #ch20 .mq-state .pause { stroke-dasharray: 5 4; }
+    #ch20 .mq-state .boundary, #ch20 .mq-state .iset { fill: none; stroke: #858396; }
+    #ch20 .mq-state .iset { stroke-dasharray: 6 4; }
+    #ch20 .mq-state .broker { fill: #A44722; stroke: #C07850; }
+    #ch20 .mq-state .white { fill: #fff; }
+  </style>
   <script src="../assets/js/boot.js"></script>
 </head>
 <body>
@@ -65,188 +78,139 @@ egress B/s = peak B/s × [(RF − 1) + 2 groups] + replay + repair
 
 <section>
 <h2><span class="lang-zh">1 · 日志路径：追加确认为什么不代表业务完成</span><span class="lang-en">1 · Log path: append acknowledgement is not an effect</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s1t d1s1d">
-          <title id="d1s1t">Produce targets the partition leader</title>
-          <desc id="d1s1d">Producer sends Produce to Leader; no success response exists yet.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="300" y="18" width="340" height="365" rx="18" class="boundary"/><text x="316" y="38" class="tiny">BROKER · one partition shown</text>
-            <rect x="30" y="100" width="150" height="80" rx="12" class="box"/><text x="105" y="137" text-anchor="middle" class="label">Producer</text><text x="105" y="156" text-anchor="middle" class="sub">orders / key</text>
-            <rect x="340" y="100" width="200" height="80" rx="12" class="box"/><text x="440" y="137" text-anchor="middle" class="label">Leader</text><text x="440" y="156" text-anchor="middle" class="sub">selected partition</text>
-            <path d="M180 131 L330 131" class="wire"/><polygon points="340,131 330,136 330,126" class="head"/><text x="240" y="123" text-anchor="middle" class="tiny">Produce</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">发出 Produce 还不是写入成功</span><span class="lang-en">Sending Produce is not success</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 438 278" class="board" style="--drawing-width:438" role="img" aria-labelledby="d1s1t d1s1d">
+            <title id="d1s1t">发出 Produce 还不是写入成功 / Sending Produce is not success</title>
+            <desc id="d1s1d">生产者向选中分区的 Leader 提交批次，尚未收到任何确认。 The producer submits a batch to the selected partition leader; no acknowledgement has arrived.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d1s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d1s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">生产者先向分区 Leader 请求追加日志，此时结果仍未知。每秒约 11,574 条峰值流量按 key 分区；复制条件尚未满足，不能把“已经发出”当成“写入成功”。</span><span class="lang-en">First stroke requests an append and leaves the outcome unknown. The 11,574/s peak is partitioned by key; sending is not success before replication completes.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s2t d1s2d">
-          <title id="d1s2t">Leader appends to a partition log</title>
-          <desc id="d1s2d">Leader appends to Partition log and the log returns the stored result to Leader.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="300" y="18" width="340" height="365" rx="18" class="boundary"/><text x="316" y="38" class="tiny">BROKER · one partition shown</text>
-          <rect x="30" y="100" width="150" height="80" rx="12" class="box"/><text x="105" y="137" text-anchor="middle" class="label">Producer</text><text x="105" y="156" text-anchor="middle" class="sub">orders / key</text>
-          <rect x="340" y="100" width="200" height="80" rx="12" class="box"/><text x="440" y="137" text-anchor="middle" class="label">Leader</text><text x="440" y="156" text-anchor="middle" class="sub">selected partition</text>
-          <path d="M180 131 L330 131" class="wire"/><polygon points="340,131 330,136 330,126" class="head"/><text x="240" y="123" text-anchor="middle" class="tiny">Produce</text>
-          <g class="is-new">
-            <path d="M355 250 V315 A85 12 0 0 0 525 315 V250" class="store"/><ellipse cx="440" cy="250" rx="85" ry="12" class="store"/><text x="440" y="292.5" text-anchor="middle" class="label">Partition log</text><text x="440" y="310.5" text-anchor="middle" class="sub">append / segments</text>
-            <path d="M430 180 L430 228.1" class="wire"/><polygon points="430,238.1 425,228.1 435,228.1" class="head"/><path d="M450 238.1 L450 190" class="wire reply"/><polygon points="450,180 455,190 445,190" class="head reply"/><text x="490" y="212" class="tiny">append / stored</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">先写入 Leader 的本地日志</span><span class="lang-en">First append on the leader</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 677 466" class="board" style="--drawing-width:677" role="img" aria-labelledby="d1s2t d1s2d">
+            <title id="d1s2t">先写入 Leader 的本地日志 / First append on the leader</title>
+            <desc id="d1s2d">Leader 把批次追加到本地分区日志。本地追加结果不等于复制确认。 The leader appends to its local partition log. Local storage success is not a replication acknowledgement.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d1s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d1s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">这一帧展开 broker 内部的日志：Leader 发起追加，分区日志返回本地写入结果。这里完成的只是本地写入，还没有得到三副本的确认。</span><span class="lang-en">Add the log inside the broker. Leader appends and receives a local storage result; this is not yet an acknowledgement from three replicas.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s3t d1s3d">
-          <title id="d1s3t">Produce success is a separate return</title>
-          <desc id="d1s3d">Partition log returns to Leader; Leader returns base_offset to Producer after the abstracted RF3 acks-all policy.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="300" y="18" width="340" height="365" rx="18" class="boundary"/><text x="316" y="38" class="tiny">BROKER · one partition shown</text>
-          <rect x="30" y="100" width="150" height="80" rx="12" class="box"/><text x="105" y="137" text-anchor="middle" class="label">Producer</text><text x="105" y="156" text-anchor="middle" class="sub">orders / key</text>
-          <rect x="340" y="100" width="200" height="80" rx="12" class="box"/><text x="440" y="137" text-anchor="middle" class="label">Leader</text><text x="440" y="156" text-anchor="middle" class="sub">selected partition</text>
-          <path d="M180 131 L330 131" class="wire"/><polygon points="340,131 330,136 330,126" class="head"/><text x="240" y="123" text-anchor="middle" class="tiny">Produce</text>
-          <path d="M355 250 V315 A85 12 0 0 0 525 315 V250" class="store"/><ellipse cx="440" cy="250" rx="85" ry="12" class="store"/><text x="440" y="292.5" text-anchor="middle" class="label">Partition log</text><text x="440" y="310.5" text-anchor="middle" class="sub">append / segments</text>
-          <path d="M430 180 L430 228.1" class="wire"/><polygon points="430,238.1 425,228.1 435,228.1" class="head"/><path d="M450 238.1 L450 190" class="wire reply"/><polygon points="450,180 455,190 445,190" class="head reply"/><text x="490" y="212" class="tiny">append / stored</text>
-          <g class="is-new">
-            <path d="M340 149 L190 149" class="wire reply"/><polygon points="180,149 190,144 190,154" class="head reply"/><text x="240" y="165" text-anchor="middle" class="tiny">base_offset</text>
-            <text x="340" y="70" class="tiny">RF3 wait expanded in deck 3</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">复制条件满足后才回 offset</span><span class="lang-en">Return the offset only after replication</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 735 569" class="board" style="--drawing-width:735" role="img" aria-labelledby="d1s3t d1s3d">
+            <title id="d1s3t">复制条件满足后才回 offset / Return the offset only after replication</title>
+            <desc id="d1s3d">本地追加后，Leader 等 acks=all 条件满足才返回 base_offset；复制过程在第三组展开。 After the local append the leader waits for acks=all before replying with the base offset. Deck 3 expands replication.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d1s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d1s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">满足 acks=all 的条件后，Leader 才向 Producer 返回 base_offset。图中暂时折叠了 RF=3 的复制等待，第三组动画会展开；消费者是否处理成功，与这次追加确认是两回事。</span><span class="lang-en">Only after acks=all completes does Leader return base_offset to Producer. RF3 waiting is abstracted here and expanded in deck 3; consumer processing is a different success.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s4t d1s4d">
-          <title id="d1s4t">A consumer pulls a committed prefix</title>
-          <desc id="d1s4d">Billing consumer sends Fetch to Leader; Leader returns records to Billing consumer. Producer acknowledgement remains separate.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="300" y="18" width="340" height="365" rx="18" class="boundary"/><text x="316" y="38" class="tiny">BROKER · one partition shown</text>
-          <rect x="30" y="100" width="150" height="80" rx="12" class="box"/><text x="105" y="137" text-anchor="middle" class="label">Producer</text><text x="105" y="156" text-anchor="middle" class="sub">orders / key</text>
-          <rect x="340" y="100" width="200" height="80" rx="12" class="box"/><text x="440" y="137" text-anchor="middle" class="label">Leader</text><text x="440" y="156" text-anchor="middle" class="sub">selected partition</text>
-          <path d="M180 131 L330 131" class="wire"/><polygon points="340,131 330,136 330,126" class="head"/><text x="240" y="123" text-anchor="middle" class="tiny">Produce</text>
-          <path d="M355 250 V315 A85 12 0 0 0 525 315 V250" class="store"/><ellipse cx="440" cy="250" rx="85" ry="12" class="store"/><text x="440" y="292.5" text-anchor="middle" class="label">Partition log</text><text x="440" y="310.5" text-anchor="middle" class="sub">append / segments</text>
-          <path d="M430 180 L430 228.1" class="wire"/><polygon points="430,238.1 425,228.1 435,228.1" class="head"/><path d="M450 238.1 L450 190" class="wire reply"/><polygon points="450,180 455,190 445,190" class="head reply"/><text x="490" y="212" class="tiny">append / stored</text>
-          <path d="M340 149 L190 149" class="wire reply"/><polygon points="180,149 190,144 190,154" class="head reply"/><text x="240" y="165" text-anchor="middle" class="tiny">base_offset</text>
-          <text x="340" y="70" class="tiny">RF3 wait expanded in deck 3</text>
-          <g class="is-new">
-            <rect x="730" y="100" width="180" height="80" rx="12" class="box"/><text x="820" y="137" text-anchor="middle" class="label">Billing consumer</text><text x="820" y="156" text-anchor="middle" class="sub">group=billing</text>
-            <path d="M730 117 L550 117" class="wire"/><polygon points="540,117 550,112 550,122" class="head"/><text x="685" y="109" text-anchor="middle" class="tiny">Fetch</text><path d="M540 135 L720 135" class="wire reply"/><polygon points="730,135 720,140 720,130" class="head reply"/><text x="685" y="151" text-anchor="middle" class="tiny">records</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">计费组主动拉取已提交的记录</span><span class="lang-en">Billing pulls committed records</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 665 560" class="board" style="--drawing-width:665" role="img" aria-labelledby="d1s4t d1s4d">
+            <title id="d1s4t">计费组主动拉取已提交的记录 / Billing pulls committed records</title>
+            <desc id="d1s4d">生产确认与消费读取是两个往返；计费组向 Leader 发起 Fetch，只有已提交前缀内的记录可返回。 The produce acknowledgement and consumer read are separate exchanges. Billing fetches from the leader, which returns the replicated prefix.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d1s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d1s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">接入 Billing 消费者后，它主动发起 Fetch，Leader 返回记录。读取不会删除日志，各消费组分别保存自己的位置；处理完 offset 41 后提交 next=42，后文会进一步区分拉取位置与完成位置。</span><span class="lang-en">Billing adds its own Fetch and records reply. Consumption does not delete the log and position belongs to the group; after processing 41 commit next=42, distinct from poll position.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s5t d1s5d">
-          <title id="d1s5t">Independent replay and segment retention</title>
-          <desc id="d1s5d">Audit consumer has its own Fetch to Leader and records reply. Local retention deletes eligible old segments within Partition log.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="300" y="18" width="340" height="365" rx="18" class="boundary"/><text x="316" y="38" class="tiny">BROKER · one partition shown</text>
-          <rect x="30" y="100" width="150" height="80" rx="12" class="box"/><text x="105" y="137" text-anchor="middle" class="label">Producer</text><text x="105" y="156" text-anchor="middle" class="sub">orders / key</text>
-          <rect x="340" y="100" width="200" height="80" rx="12" class="box"/><text x="440" y="137" text-anchor="middle" class="label">Leader</text><text x="440" y="156" text-anchor="middle" class="sub">selected partition</text>
-          <path d="M180 131 L330 131" class="wire"/><polygon points="340,131 330,136 330,126" class="head"/><text x="240" y="123" text-anchor="middle" class="tiny">Produce</text>
-          <path d="M355 250 V315 A85 12 0 0 0 525 315 V250" class="store"/><ellipse cx="440" cy="250" rx="85" ry="12" class="store"/><text x="440" y="292.5" text-anchor="middle" class="label">Partition log</text><text x="440" y="310.5" text-anchor="middle" class="sub">append / segments</text>
-          <path d="M430 180 L430 228.1" class="wire"/><polygon points="430,238.1 425,228.1 435,228.1" class="head"/><path d="M450 238.1 L450 190" class="wire reply"/><polygon points="450,180 455,190 445,190" class="head reply"/><text x="490" y="212" class="tiny">append / stored</text>
-          <path d="M340 149 L190 149" class="wire reply"/><polygon points="180,149 190,144 190,154" class="head reply"/><text x="240" y="165" text-anchor="middle" class="tiny">base_offset</text>
-          <text x="340" y="70" class="tiny">RF3 wait expanded in deck 3</text>
-          <rect x="730" y="100" width="180" height="80" rx="12" class="box"/><text x="820" y="137" text-anchor="middle" class="label">Billing consumer</text><text x="820" y="156" text-anchor="middle" class="sub">group=billing</text>
-          <path d="M730 117 L550 117" class="wire"/><polygon points="540,117 550,112 550,122" class="head"/><text x="685" y="109" text-anchor="middle" class="tiny">Fetch</text><path d="M540 135 L720 135" class="wire reply"/><polygon points="730,135 720,140 720,130" class="head reply"/><text x="685" y="151" text-anchor="middle" class="tiny">records</text>
-          <g class="is-new">
-            <rect x="730" y="250" width="180" height="80" rx="12" class="box"/><text x="820" y="287" text-anchor="middle" class="label">Audit consumer</text><text x="820" y="306" text-anchor="middle" class="sub">group=audit</text>
-            <path d="M730 271 L628 271 Q620 271 620 263 L620 157 Q620 149 612 149 L550 149" class="wire"/><polygon points="540,149 550,144 550,154" class="head"/><text x="685" y="263" text-anchor="middle" class="tiny">Fetch</text><path d="M540 167 L592 167 Q600 167 600 175 L600 281 Q600 289 608 289 L720 289" class="wire reply"/><polygon points="730,289 720,294 720,284" class="head reply"/><text x="685" y="305" text-anchor="middle" class="tiny">records</text>
-            <path d="M525 300 L556 300 Q564 300 564 308 L564 339 Q564 347 556 347 L445 347 Q440 347 440 342 L440 337" class="wire async"/><polygon points="440,327 445,337 435,337" class="head async"/><text x="440" y="365" text-anchor="middle" class="tiny">delete eligible old segments</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">完整图中，Billing 和 Audit 各有一条独立的 Fetch 请求与返回路径。按七天留存、三份副本计算，原始消息内容共 2.1504 TB。留存清理删除的是符合策略的旧日志段 segment，而不是“Billing 已经读过的消息”。</span><span class="lang-en">The completed diagram has two independent Fetch loops. Seven days at RF3 is 2.1504 TB of raw bytes; retention deletes eligible old segments, not messages Billing has read.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">两组独立读取同一份日志</span><span class="lang-en">Two groups read one retained log</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 912 895" class="board" style="--drawing-width:912" role="img" aria-labelledby="d1s5t d1s5d">
+            <title id="d1s5t">两组独立读取同一份日志 / Two groups read one retained log</title>
+            <desc id="d1s5d">Leader 确认追加后，Billing 与 Audit 各自发起 Fetch 并得到记录。留存策略回收旧段，读取本身不删除记录。 The leader acknowledges the append. Billing and Audit independently fetch retained records; segment retention, not a read, removes old data.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d1s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d1s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">Billing 和 Audit 的 Fetch 互不依赖；图中上下位置不规定两组的读取先后。留存七天、三份副本共需 2.1504 TB 原始消息内容。清理针对符合策略的旧日志段，不是针对已读消息。</span><span class="lang-en">Billing and Audit fetch independently; their vertical order imposes no ordering between groups. Seven days at RF3 is 2.1504 TB of raw message bytes. Retention removes eligible old segments, not records a consumer has read.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>先沿完整图看一次写入，再看两组独立读取。</strong>生产者 SDK 缓存 Leader 元数据，按 key 选择分区，并把记录成批直接发送给 Leader。只有满足复制条件，Leader 才返回 offset。如果响应丢失，结果就是未知（UNKNOWN）：应保留 event_id，让同一个幂等生产者按协议重试原序列。应用重新调用 send，或重启后重新构造事件，并不会自动归入先前那次协议重试。<a href="#ref-2">[2]</a><a href="#ref-7">[7]</a></p><p>Billing 与 Audit 读取同一份日志，但分别保存 <code>(group,topic,partition) → committed_next</code>。处理完 41 后保存 42，表示下次从 42 恢复；读取本身不删除记录，因此增加一个消费组主要会增加读取出口流量。主动拉取有助于消费者控制取数速率，但仍要限制批次大小、在途工作量和下游调用。linger=5 ms 为批量发送留出少量等待时间；健康状态下写入 p99&lt;100 ms 仍是待验证的目标。<a href="#ref-1">[1]</a><a href="#ref-4">[4]</a></p><p>delete 留存策略按符合条件的旧日志段清理，七天不表示每条记录都精确在到期时删除。如果 Audit 需要从 20 读取，但日志起点已经是 41，本例配置 <code>auto.offset.reset=none</code> 会明确失败并告警。改成 latest 或 earliest 都不能找回已经删除的历史；增加分区也不会搬动已有日志段。<a href="#ref-3">[3]</a><a href="#ref-6">[6]</a><a href="#ref-10">[10]</a></p></div><div class="lang-en"><p><strong>Read the final frame’s two Fetch loops.</strong> Producer SDK caches leader metadata, selects a partition by key, and batches directly to Leader. The offset reply follows replication; a lost reply is UNKNOWN. Keep event_id and let the same idempotent producer retry its protocol sequence. A fresh application send or reconstructed event after restart is a different case. <a href="#ref-2">[2]</a><a href="#ref-7">[7]</a></p><p>Billing and Audit share logs but separately store <code>(group,topic,partition) → committed_next</code>. Processing 41 permits 42; reading does not delete. Another group adds read traffic. Pull still needs bounded batches, in-flight work, and downstream calls. Linger 5 ms trades some waiting for batching; healthy write p99&lt;100 ms remains a target. <a href="#ref-1">[1]</a><a href="#ref-4">[4]</a></p><p>Delete retention removes eligible old segments, not exact per-record expiry. If Audit needs 20 but log start is 41, <code>auto.offset.reset=none</code> fails and alerts. Neither latest nor earliest restores deleted history, and new partitions do not move old segments. <a href="#ref-3">[3]</a><a href="#ref-6">[6]</a><a href="#ref-10">[10]</a></p></div></div>
 </section>
 
 <section>
 <h2><span class="lang-zh">2 · 顺序：日志追加、业务处理与扩区各有什么保证</span><span class="lang-en">2 · Order: append, effects, and expansion</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s1t d2s1d">
-          <title id="d2s1t">Choose the business ordering key</title>
-          <desc id="d2s1d">Producer sends an event through its SDK partitioner and receives the result through the same SDK.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">KEY ROUTING · h=55 is an illustrative hash value</text>
-            <rect x="40" y="130" width="170" height="80" rx="12" class="box"/><text x="125" y="167" text-anchor="middle" class="label">Producer</text><text x="125" y="186" text-anchor="middle" class="sub">key=order-9001</text>
-            <rect x="300" y="130" width="180" height="100" rx="12" class="box"/><text x="390" y="172" text-anchor="middle" class="label">SDK partitioner</text><text x="390" y="191" text-anchor="middle" class="sub">h(key) mod N</text>
-            <path d="M210 161 L290 161" class="wire"/><polygon points="300,161 290,166 290,156" class="head"/><path d="M300 179 L220 179" class="wire reply"/><polygon points="210,179 220,174 220,184" class="head reply"/><text x="255" y="153" text-anchor="middle" class="tiny">send</text><text x="255" y="195" text-anchor="middle" class="tiny">result</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">先确定保序的业务键</span><span class="lang-en">Choose the business ordering key</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 502 425" class="board" style="--drawing-width:502" role="img" aria-labelledby="d2s1t d2s1d">
+            <title id="d2s1t">先确定保序的业务键 / Choose the business ordering key</title>
+            <desc id="d2s1d">生产者在自己的客户端 SDK 中使用 order_id 路由，不新增网络路由服务。 The producer supplies the order ID to its local SDK partitioner, not to a routing service.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d2s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d2s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">分区函数由客户端 SDK 执行，不需要新增路由服务。要保留同一订单的顺序，就用 order_id 分区；48 个分区是并行能力的规划。若改用随机 UUID，就不能继续承诺订单内有序。</span><span class="lang-en">Partitioning is inside the client SDK, not a new routing service. Order events use order_id; 48 is a parallelism choice, and random UUIDs do not preserve order-level order.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s2t d2s2d">
-          <title id="d2s2t">A fixed partition count preserves key affinity</title>
-          <desc id="d2s2d">SDK partitioner routes illustrative hash h55 under N48 to P7 log; offset returns from P7 through SDK to Producer.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">KEY ROUTING · h=55 is an illustrative hash value</text>
-          <rect x="40" y="130" width="170" height="80" rx="12" class="box"/><text x="125" y="167" text-anchor="middle" class="label">Producer</text><text x="125" y="186" text-anchor="middle" class="sub">key=order-9001</text>
-          <rect x="300" y="130" width="180" height="100" rx="12" class="box"/><text x="390" y="172" text-anchor="middle" class="label">SDK partitioner</text><text x="390" y="191" text-anchor="middle" class="sub">h(key) mod N</text>
-          <path d="M210 161 L290 161" class="wire"/><polygon points="300,161 290,166 290,156" class="head"/><path d="M300 179 L220 179" class="wire reply"/><polygon points="210,179 220,174 220,184" class="head reply"/><text x="255" y="153" text-anchor="middle" class="tiny">send</text><text x="255" y="195" text-anchor="middle" class="tiny">result</text>
-          <g class="is-new">
-            <path d="M600 115 V200 A100 12 0 0 0 800 200 V115" class="store"/><ellipse cx="700" cy="115" rx="100" ry="12" class="store"/><text x="700" y="167.5" text-anchor="middle" class="label">P7 log</text><text x="700" y="185.5" text-anchor="middle" class="sub">N=48 / old records</text>
-            <path d="M480 161 L590 161" class="wire"/><polygon points="600,161 590,166 590,156" class="head"/><path d="M600 179 L490 179" class="wire reply"/><polygon points="480,179 490,174 490,184" class="head reply"/><text x="540" y="153" text-anchor="middle" class="tiny">55 mod 48 = 7</text><text x="540" y="195" text-anchor="middle" class="tiny">offset</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">固定分区数，同键归入 P7</span><span class="lang-en">A fixed count maps this key to P7</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 680 560" class="board" style="--drawing-width:680" role="img" aria-labelledby="d2s2t d2s2d">
+            <title id="d2s2t">固定分区数，同键归入 P7 / A fixed count maps this key to P7</title>
+            <desc id="d2s2d">示例哈希值 55 在 N=48 时映射到 P7。P7 的 Leader 确认后，SDK 把 offset 返回应用。 With illustrative hash 55 and N=48 the SDK sends to P7. Its leader acknowledges the append and the SDK returns the offset.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d2s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d2s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">假设示意哈希值 h=55，则 55 mod 48=7，事件进入 P7。P7 返回 offset，再由 SDK 返回调用方。这里的 55 只为演示取模，并非 Kafka 实际 murmur2 计算结果。</span><span class="lang-en">For illustrative hash h=55, 55 mod 48=7. P7 returns an offset through the SDK to the caller; this does not claim a measured Kafka murmur 2 value.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s3t d2s3d">
-          <title id="d2s3t">Append order needs ordered processing</title>
-          <desc id="d2s3d">The fixed P7 route remains; v1 then v2 indicates log order, with a warning that parallel external effects can finish out of order.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">KEY ROUTING · h=55 is an illustrative hash value</text>
-          <rect x="40" y="130" width="170" height="80" rx="12" class="box"/><text x="125" y="167" text-anchor="middle" class="label">Producer</text><text x="125" y="186" text-anchor="middle" class="sub">key=order-9001</text>
-          <rect x="300" y="130" width="180" height="100" rx="12" class="box"/><text x="390" y="172" text-anchor="middle" class="label">SDK partitioner</text><text x="390" y="191" text-anchor="middle" class="sub">h(key) mod N</text>
-          <path d="M210 161 L290 161" class="wire"/><polygon points="300,161 290,166 290,156" class="head"/><path d="M300 179 L220 179" class="wire reply"/><polygon points="210,179 220,174 220,184" class="head reply"/><text x="255" y="153" text-anchor="middle" class="tiny">send</text><text x="255" y="195" text-anchor="middle" class="tiny">result</text>
-          <path d="M600 115 V200 A100 12 0 0 0 800 200 V115" class="store"/><ellipse cx="700" cy="115" rx="100" ry="12" class="store"/><text x="700" y="167.5" text-anchor="middle" class="label">P7 log</text><text x="700" y="185.5" text-anchor="middle" class="sub">N=48 / old records</text>
-          <path d="M480 161 L590 161" class="wire"/><polygon points="600,161 590,166 590,156" class="head"/><path d="M600 179 L490 179" class="wire reply"/><polygon points="480,179 490,174 490,184" class="head reply"/><text x="540" y="153" text-anchor="middle" class="tiny">55 mod 48 = 7</text><text x="540" y="195" text-anchor="middle" class="tiny">offset</text>
-          <g class="is-new">
-            <rect x="610" y="76" width="180" height="20" rx="10" class="badge"/><text x="700" y="90" text-anchor="middle" class="badge-text">v1 then v2 in P7</text><text x="610" y="227" class="tiny">log order ≠ parallel effect order</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">追加顺序与效果完成顺序</span><span class="lang-en">Append order versus completion order</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 630 198" class="board mq-state" style="--drawing-width:630" role="img" aria-labelledby="d2s3t d2s3d">
+            <title id="d2s3t">追加顺序与效果完成顺序 / Append order versus completion order</title>
+            <desc id="d2s3d">同一订单在 P7 中先追加 v1 再追加 v2；并行业务操作却可能先完成 v2。 For one order, P7 appends v1 before v2. With parallel work, the effect of v2 can finish before v1.</desc>
+            <text x="336" y="34">先 / First</text>
+            <text x="510" y="34">后 / Second</text>
+            <text x="18" y="81" class="left">P7 追加顺序</text>
+            <text x="18" y="106" class="left sub">Append order</text>
+            <rect x="258" y="54" width="156" height="60" rx="8" class="buffer"/><text x="336" y="91">v1</text>
+            <rect x="432" y="54" width="156" height="60" rx="8" class="buffer"/><text x="510" y="91">v2</text>
+            <text x="18" y="153" class="left">效果完成（可能）</text>
+            <text x="18" y="178" class="left sub">Possible completion</text>
+            <rect x="258" y="126" width="156" height="60" rx="8" class="sand"/><text x="336" y="163">v2</text>
+            <rect x="432" y="126" width="156" height="60" rx="8" class="sand"/><text x="510" y="163">v1</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">v1、v2 在同一日志中依次追加，但一个分区由一个组成员持有，只能说明所有权。若该成员并发执行两次业务操作，v2 仍可能先完成；要约束完成顺序，还需按 key 串行处理，或校验业务序号。</span><span class="lang-en">v1 and v2 append in order. One group member per partition is ownership; parallel effects can still complete v2 first, so serialize per key or check a business sequence.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s4t d2s4d">
-          <title id="d2s4t">An unplanned partition-count flip breaks key order</title>
-          <desc id="d2s4d">The red route is an unsafe design choice, not a rejected Kafka RPC: changing N48 to N96 sends this key to P55 while old records stay in P7.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">KEY ROUTING · h=55 is an illustrative hash value</text>
-          <rect x="40" y="130" width="170" height="80" rx="12" class="box"/><text x="125" y="167" text-anchor="middle" class="label">Producer</text><text x="125" y="186" text-anchor="middle" class="sub">key=order-9001</text>
-          <rect x="300" y="130" width="180" height="100" rx="12" class="box"/><text x="390" y="172" text-anchor="middle" class="label">SDK partitioner</text><text x="390" y="191" text-anchor="middle" class="sub">h(key) mod N</text>
-          <path d="M210 161 L290 161" class="wire"/><polygon points="300,161 290,166 290,156" class="head"/><path d="M300 179 L220 179" class="wire reply"/><polygon points="210,179 220,174 220,184" class="head reply"/><text x="255" y="153" text-anchor="middle" class="tiny">send</text><text x="255" y="195" text-anchor="middle" class="tiny">result</text>
-          <path d="M600 115 V200 A100 12 0 0 0 800 200 V115" class="store"/><ellipse cx="700" cy="115" rx="100" ry="12" class="store"/><text x="700" y="167.5" text-anchor="middle" class="label">P7 log</text><text x="700" y="185.5" text-anchor="middle" class="sub">N=48 / old records</text>
-          <path d="M480 161 L590 161" class="wire"/><polygon points="600,161 590,166 590,156" class="head"/><path d="M600 179 L490 179" class="wire reply"/><polygon points="480,179 490,174 490,184" class="head reply"/><text x="540" y="153" text-anchor="middle" class="tiny">55 mod 48 = 7</text><text x="540" y="195" text-anchor="middle" class="tiny">offset</text>
-          <rect x="610" y="76" width="180" height="20" rx="10" class="badge"/><text x="700" y="90" text-anchor="middle" class="badge-text">v1 then v2 in P7</text><text x="610" y="227" class="tiny">log order ≠ parallel effect order</text>
-          <g class="is-new">
-            <path d="M600 275 V340 A100 12 0 0 0 800 340 V275" class="store"/><ellipse cx="700" cy="275" rx="100" ry="12" class="store"/><text x="700" y="317.5" text-anchor="middle" class="label">P55 log</text><text x="700" y="335.5" text-anchor="middle" class="sub">N=96 / new writes</text>
-            <path d="M480 199 L542 199 Q550 199 550 207 L550 288 Q550 296 558 296 L590 296" class="wire fail"/><polygon points="600,296 590,301 590,291" class="head fail"/><text x="562" y="255" class="tiny">unsafe: N=96</text><path d="M600 314 L538 314 Q530 314 530 306 L530 225 Q530 217 522 217 L490 217" class="wire reply muted"/><polygon points="480,217 490,212 490,222" class="head reply muted"/>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">同一个键在扩区后去了哪里？</span><span class="lang-en">Where does the key go after expansion?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 728 222" class="board" style="--drawing-width:728" role="img" aria-labelledby="d2s4t d2s4d">
+            <title id="d2s4t">同一个键在扩区后去了哪里？ / Where does the key go after expansion?</title>
+            <desc id="d2s4d">h=55 在 48 区时进入 P7，在 96 区时进入 P55。红色虚线是未经协调的重映射风险，不是被 Kafka 拒绝的请求。 With h=55, 48 partitions map to P7 and 96 map to P55. The red dashed route marks an unsafe cutover, not a rejected Kafka request.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d2s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d2s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">把分区数改为 96 后，55 mod 96=55，新事件进入 P55，旧事件仍留在 P7。两个分区独立消费，新版可能先被处理，因此增加分区并不是透明的保序扩容。</span><span class="lang-en">At N=96, 55 mod 96=55 and new events go to P55 while old events remain on P7. Independent reads can see the new version first; this is not transparent ordered scaling.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s5t d2s5d">
-          <title id="d2s5t">Plan a fence and drain before migration</title>
-          <desc id="d2s5d">SDK communicates with an optional migration gate that fences producers, drains old-key work and acknowledges a planned cutover. Both log routes remain as alternatives.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">KEY ROUTING · h=55 is an illustrative hash value</text>
-          <rect x="40" y="130" width="170" height="80" rx="12" class="box"/><text x="125" y="167" text-anchor="middle" class="label">Producer</text><text x="125" y="186" text-anchor="middle" class="sub">key=order-9001</text>
-          <rect x="300" y="130" width="180" height="100" rx="12" class="box"/><text x="390" y="172" text-anchor="middle" class="label">SDK partitioner</text><text x="390" y="191" text-anchor="middle" class="sub">h(key) mod N</text>
-          <path d="M210 161 L290 161" class="wire"/><polygon points="300,161 290,166 290,156" class="head"/><path d="M300 179 L220 179" class="wire reply"/><polygon points="210,179 220,174 220,184" class="head reply"/><text x="255" y="153" text-anchor="middle" class="tiny">send</text><text x="255" y="195" text-anchor="middle" class="tiny">result</text>
-          <path d="M600 115 V200 A100 12 0 0 0 800 200 V115" class="store"/><ellipse cx="700" cy="115" rx="100" ry="12" class="store"/><text x="700" y="167.5" text-anchor="middle" class="label">P7 log</text><text x="700" y="185.5" text-anchor="middle" class="sub">N=48 / old records</text>
-          <path d="M480 161 L590 161" class="wire"/><polygon points="600,161 590,166 590,156" class="head"/><path d="M600 179 L490 179" class="wire reply"/><polygon points="480,179 490,174 490,184" class="head reply"/><text x="540" y="153" text-anchor="middle" class="tiny">55 mod 48 = 7</text><text x="540" y="195" text-anchor="middle" class="tiny">offset</text>
-          <rect x="610" y="76" width="180" height="20" rx="10" class="badge"/><text x="700" y="90" text-anchor="middle" class="badge-text">v1 then v2 in P7</text><text x="610" y="227" class="tiny">log order ≠ parallel effect order</text>
-          <path d="M600 275 V340 A100 12 0 0 0 800 340 V275" class="store"/><ellipse cx="700" cy="275" rx="100" ry="12" class="store"/><text x="700" y="317.5" text-anchor="middle" class="label">P55 log</text><text x="700" y="335.5" text-anchor="middle" class="sub">N=96 / new writes</text>
-          <path d="M480 199 L542 199 Q550 199 550 207 L550 288 Q550 296 558 296 L590 296" class="wire fail"/><polygon points="600,296 590,301 590,291" class="head fail"/><text x="562" y="255" class="tiny">unsafe: N=96</text><path d="M600 314 L538 314 Q530 314 530 306 L530 225 Q530 217 522 217 L490 217" class="wire reply muted"/><polygon points="480,217 490,212 490,222" class="head reply muted"/>
-          <g class="is-new">
-            <rect x="40" y="285" width="220" height="65" rx="12" class="box"/><text x="150" y="314.5" text-anchor="middle" class="label">Migration gate</text><text x="150" y="333.5" text-anchor="middle" class="sub">fence / drain / sequence</text><path d="M440 230 L440 298 Q440 306 432 306 L270 306" class="wire async"/><polygon points="260,306 270,301 270,311" class="head async"/><path d="M260 324 L452 324 Q460 324 460 316 L460 240" class="wire reply"/><polygon points="460,230 465,240 455,240" class="head reply"/><text x="350" y="298" text-anchor="middle" class="tiny">planned cutover</text><text x="310" y="366" class="tiny">uniform hashes: 48 → 96 moves 1/2</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">保序迁移先封旧路，再放新路</span><span class="lang-en">Fence, drain, then switch routes</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 690 654" class="board" style="--drawing-width:690" role="img" aria-labelledby="d2s5t d2s5d">
+            <title id="d2s5t">保序迁移先封旧路，再放新路 / Fence, drain, then switch routes</title>
+            <desc id="d2s5d">业务迁移门先封住旧路由上的生产者，等 P7 上最后一个业务序号处理完成，再准许 SDK 向 P55 新写。 An application migration gate fences the old route, waits for completion through the last business sequence on P7, then enables writes to P55.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d2s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d2s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">完整图给出一种可选迁移协议：先阻止旧路由继续生产，确认旧路由上的最后业务序号已处理，再切换新路由。均匀哈希下，48→96 只有一半 key 改变映射；热点 key 仍完整落在一个分区中。保序切换的代价是迁移协调与停顿。</span><span class="lang-en">The optional gate fences old producers, verifies old sequence completion and then switches routing. Uniform hashes move only half at 48→96 and a hot key remains in one partition; coordination and pauses are the cost.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>分区函数、编码方式和分区数都固定时，同一个 order_id 会进入同一份日志。图中 h=55 只是示意，55 mod 48=7。多个生产者并发写入时，broker 形成的是追加顺序，不会自动替业务建立因果顺序。消费者还要按 key 串行执行，或校验业务版本，才能约束业务效果的完成次序。生产者幂等也需要兼容的配置：acks=all、retries&gt;0、max.in.flight≤5。<a href="#ref-2">[2]</a></p><p>从 48 个分区增加到 96 个时，均匀整数哈希中，一半保留原映射，另一半进入新分区；从 48 增加到 49 时，在完整的均匀周期内有 48/49 改变映射。旧记录仍在 P7，新记录却可能进入 P55，跨分区消费就可能让 v2 先完成，破坏业务顺序。图中的红线表示<strong>不安全的设计选择</strong>，并不是说 Kafka 会拒绝增加分区的请求。<a href="#ref-10">[10]</a></p><p>如果切换必须保序，先撤销旧路由生产者的写入资格（fence），确认旧 key 的最后业务序号已经处理，再发布新路由。图中的迁移门 Migration gate 需要由业务协议实现。若为全局总序只用一个分区，消费组的成员并行上限就降为 1，每秒 800 条接不住每秒约 11,574 条。热点 key 只能通过优化处理、单独分配预算，或经产品同意缩小保序范围来应对；随机加盐后，还要解决归并与顺序问题。</p></div><div class="lang-en"><p>With stable partition function, encoding, and count, an order_id stays on one log. Illustrative h=55 maps to P7 under mod 48. Concurrent producers establish broker append order, not business causality. Per-key serialization or version checks constrain effect order. Idempotence also requires compatible acks-all, retries&gt;0, and max.in.flight≤5. <a href="#ref-2">[2]</a></p><p>Uniform hashes move half at 48→96; 48→49 moves 48/49 over a full uniform cycle. Old records stay in P7 while new records may enter P55, allowing v2 to finish first. The red route is an <strong>unsafe design choice</strong>, not a broker rejection of partition expansion. <a href="#ref-10">[10]</a></p><p>An ordered cutover fences old-route producers, verifies the final business sequence was processed, then publishes new routing. Migration gate is an application protocol. One partition for global order caps member parallelism at 1; 800/s cannot handle 11,574/s. Optimize a hot key, isolate its budget, or explicitly weaken its ordering scope; random salting requires merging or weaker order.</p></div></div>
@@ -254,94 +218,71 @@ egress B/s = peak B/s × [(RF − 1) + 2 groups] + replay + repair
 
 <section>
 <h2><span class="lang-zh">3 · 复制：分清 HW、acks、minISR 与磁盘耐久</span><span class="lang-en">3 · Replication: distinguish HW, acks, minISR, and disk durability</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s1t d3s1d">
-          <title id="d3s1t">Local append is not committed</title>
-          <desc id="d3s1d">Producer sends record41 to Leader. No ack and no consumer response are drawn.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="180" y="18" width="590" height="366" rx="18" class="boundary"/><text x="196" y="38" class="tiny">P7 · RF=3 · ELR=0</text>
-            <circle cx="44" cy="166" r="12" class="box"/><path d="M24 212 Q44 180 64 212" class="wire"/><text x="44" y="234" text-anchor="middle" class="label">Producer</text>
-            <path d="M210 150 V235 A90 12 0 0 0 390 235 V150" class="store"/><ellipse cx="300" cy="150" rx="90" ry="12" class="store"/><text x="300" y="202.5" text-anchor="middle" class="label">Leader</text><text x="300" y="220.5" text-anchor="middle" class="sub">local append 41</text>
-            <path d="M70 181 L200 181" class="wire"/><polygon points="210,181 200,186 200,176" class="head"/><text x="120" y="173" text-anchor="middle" class="tiny">Produce 41</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">日志末端已到 42，高水位仍是 41</span><span class="lang-en">The log end advances before the watermark</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 568 425" class="board" style="--drawing-width:568" role="img" aria-labelledby="d3s1t d3s1d">
+            <title id="d3s1t">日志末端已到 42，高水位仍是 41 / The log end advances before the watermark</title>
+            <desc id="d3s1d">Leader 追加 41 后 LEO=42，HW=41；41 还不能返回给普通消费者，也未向生产者确认。 The leader appends offset 41 locally. LEO is 42, HW is 41, and neither a producer acknowledgement nor a consumer read of 41 follows yet.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d3s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d3s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">Leader 在本地追加了 41，消费者还不一定能读到它。本章统一把高水位 HW 作为排他上界：HW=41 时，只能读取 offset&lt;41，41 本身仍属于未提交的尾部。</span><span class="lang-en">Leader having 41 locally is not consumer visibility. HW is an exclusive upper bound: at HW=41 only offsets below 41 are readable; 41 is still uncommitted.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s2t d3s2d">
-          <title id="d3s2t">The ISR is a replica set</title>
-          <desc id="d3s2d">ISR boundary includes Leader and Follower1. Follower2 is not included in this stage and no producer ack exists.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="180" y="18" width="590" height="366" rx="18" class="boundary"/><text x="196" y="38" class="tiny">P7 · RF=3 · ELR=0</text>
-          <circle cx="44" cy="166" r="12" class="box"/><path d="M24 212 Q44 180 64 212" class="wire"/><text x="44" y="234" text-anchor="middle" class="label">Producer</text>
-          <path d="M210 150 V235 A90 12 0 0 0 390 235 V150" class="store"/><ellipse cx="300" cy="150" rx="90" ry="12" class="store"/><text x="300" y="202.5" text-anchor="middle" class="label">Leader</text><text x="300" y="220.5" text-anchor="middle" class="sub">local append 41</text>
-          <path d="M70 181 L200 181" class="wire"/><polygon points="210,181 200,186 200,176" class="head"/><text x="120" y="173" text-anchor="middle" class="tiny">Produce 41</text>
-          <g class="is-new">
-            <rect x="194" y="53" width="552" height="211" rx="18" class="boundary"/><text x="210" y="73" class="tiny">ISR: Leader + Follower 1</text>
-            <path d="M540 95 V160 A95 12 0 0 0 730 160 V95" class="store"/><ellipse cx="635" cy="95" rx="95" ry="12" class="store"/><text x="635" y="137.5" text-anchor="middle" class="label">Follower 1</text><text x="635" y="155.5" text-anchor="middle" class="sub">ISR / target 41</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">三份配置副本，只有两份在 ISR 中</span><span class="lang-en">Three configured replicas, two in the ISR</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 708 250" class="board mq-state" style="--drawing-width:708" role="img" aria-labelledby="d3s2t d3s2d">
+            <title id="d3s2t">三份配置副本，只有两份在 ISR 中 / Three configured replicas, two in the ISR</title>
+            <desc id="d3s2d">RF=3；ISR 包含 Leader 和 Follower 1。落后的 Follower 2 在集合以外。min=2 计入 Leader；此刻没有生产确认。 RF is three. The ISR contains the leader and follower 1, not lagging follower 2. The leader counts toward min=2; no producer acknowledgement has been sent.</desc>
+            <rect x="5" y="7" width="698" height="232" rx="8" class="boundary"/>
+            <text x="24" y="40" class="left">P7 · RF=3 · ELR=0</text>
+            <rect x="20" y="57" width="438" height="163" rx="8" class="iset"/>
+            <text x="39" y="89" class="left sub">同步副本集合 / ISR · 2 ≥ minISR 2</text>
+            <rect x="39" y="112" width="187" height="78" rx="8" class="broker"/><text x="132" y="149" class="white">Leader</text><text x="132" y="172" class="sub white">本地已有 41</text>
+            <rect x="245" y="112" width="191" height="78" rx="8" class="broker"/><text x="340" y="149" class="white">Follower 1</text><text x="340" y="172" class="sub white">ISR member</text>
+            <text x="576" y="89" class="sub">ISR 之外 / Outside</text>
+            <rect x="480" y="112" width="190" height="78" rx="8" class="broker"/><text x="575" y="149" class="white">Follower 2</text><text x="575" y="172" class="sub white">追赶 / catching up</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">同步副本集合 ISR 是一组副本，不是协调进程。本例 ISR 有两个副本，min=2 的计数也包括 Leader。RF=3 表示配置了三份副本，不要求等待那台已经移出 ISR 的落后副本。</span><span class="lang-en">ISR is a set, not a coordination process. This example has size 2 and min=2 includes Leader; RF3 does not require waiting for a lagging replica removed from ISR.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s3t d3s3d">
-          <title id="d3s3t">Followers fetch from the leader</title>
-          <desc id="d3s3d">Follower1 requests replica Fetch from Leader; Leader returns record41 to Follower1. Producer has no success reply yet.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="180" y="18" width="590" height="366" rx="18" class="boundary"/><text x="196" y="38" class="tiny">P7 · RF=3 · ELR=0</text>
-          <circle cx="44" cy="166" r="12" class="box"/><path d="M24 212 Q44 180 64 212" class="wire"/><text x="44" y="234" text-anchor="middle" class="label">Producer</text>
-          <path d="M210 150 V235 A90 12 0 0 0 390 235 V150" class="store"/><ellipse cx="300" cy="150" rx="90" ry="12" class="store"/><text x="300" y="202.5" text-anchor="middle" class="label">Leader</text><text x="300" y="220.5" text-anchor="middle" class="sub">local append 41</text>
-          <path d="M70 181 L200 181" class="wire"/><polygon points="210,181 200,186 200,176" class="head"/><text x="120" y="173" text-anchor="middle" class="tiny">Produce 41</text>
-          <rect x="194" y="53" width="552" height="211" rx="18" class="boundary"/><text x="210" y="73" class="tiny">ISR: Leader + Follower 1</text>
-          <path d="M540 95 V160 A95 12 0 0 0 730 160 V95" class="store"/><ellipse cx="635" cy="95" rx="95" ry="12" class="store"/><text x="635" y="137.5" text-anchor="middle" class="label">Follower 1</text><text x="635" y="155.5" text-anchor="middle" class="sub">ISR / target 41</text>
-          <g class="is-new">
-            <path d="M540 130 L468 130 Q460 130 460 138 L460 173 Q460 181 452 181 L400 181" class="wire"/><polygon points="390,181 400,176 400,186" class="head"/><text x="459" y="114" text-anchor="middle" class="tiny">Fetch 41</text><path d="M390 199 L472 199 Q480 199 480 191 L480 156 Q480 148 488 148 L530 148" class="wire reply"/><polygon points="540,148 530,153 530,143" class="head reply"/><text x="430" y="215" text-anchor="middle" class="tiny">record 41</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">由 Follower 主动拉取记录</span><span class="lang-en">Replication starts with a follower fetch</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 546 499" class="board" style="--drawing-width:546" role="img" aria-labelledby="d3s3t d3s3d">
+            <title id="d3s3t">由 Follower 主动拉取记录 / Replication starts with a follower fetch</title>
+            <desc id="d3s3d">Follower 1 向 Leader 请求 offset 41，收到并追加记录；此轮还没有把追加后的进度报告给 Leader。 Follower 1 fetches 41 from the leader and appends it locally. The leader has not yet received the updated fetch position.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d3s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d3s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">副本复制由 Follower 1 主动发起 Fetch，Leader 返回记录 41。Follower 1 保存记录后，还要通过后续 Fetch 报告进度，Leader 确认后才能推进水位；Follower 不直接向 Producer 返回成功。</span><span class="lang-en">Follower 1 initiates Fetch and Leader returns 41. Once stored and the subsequent fetch progress tells Leader, the watermark can advance; no follower replies directly to Producer.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s4t d3s4d">
-          <title id="d3s4t">Advance the watermark before ack</title>
-          <desc id="d3s4d">Follower1 reports its next replica Fetch offset42, proving stored record41; Leader advances HW42 then replies ack41 to Producer.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="180" y="18" width="590" height="366" rx="18" class="boundary"/><text x="196" y="38" class="tiny">P7 · RF=3 · ELR=0</text>
-          <circle cx="44" cy="166" r="12" class="box"/><path d="M24 212 Q44 180 64 212" class="wire"/><text x="44" y="234" text-anchor="middle" class="label">Producer</text>
-          <path d="M210 150 V235 A90 12 0 0 0 390 235 V150" class="store"/><ellipse cx="300" cy="150" rx="90" ry="12" class="store"/><text x="300" y="202.5" text-anchor="middle" class="label">Leader</text><text x="300" y="220.5" text-anchor="middle" class="sub">local append 41</text>
-          <path d="M70 181 L200 181" class="wire"/><polygon points="210,181 200,186 200,176" class="head"/><text x="120" y="173" text-anchor="middle" class="tiny">Produce 41</text>
-          <rect x="194" y="53" width="552" height="211" rx="18" class="boundary"/><text x="210" y="73" class="tiny">ISR: Leader + Follower 1</text>
-          <path d="M540 95 V160 A95 12 0 0 0 730 160 V95" class="store"/><ellipse cx="635" cy="95" rx="95" ry="12" class="store"/><text x="635" y="137.5" text-anchor="middle" class="label">Follower 1</text><text x="635" y="155.5" text-anchor="middle" class="sub">ISR / target 41</text>
-          <g class="muted"><path d="M390 199 L472 199 Q480 199 480 191 L480 156 Q480 148 488 148 L530 148" class="wire reply"/><polygon points="540,148 530,153 530,143" class="head reply"/><text x="430" y="215" text-anchor="middle" class="tiny">record 41</text></g>
-          <g class="is-new">
-            <path d="M540 130 L468 130 Q460 130 460 138 L460 173 Q460 181 452 181 L400 181" class="wire"/><polygon points="390,181 400,176 400,186" class="head"/><text x="459" y="114" text-anchor="middle" class="tiny">Fetch 42 / stored 41</text>
-            <path d="M210 199 L80 199" class="wire reply"/><polygon points="70,199 80,194 80,204" class="head reply"/><text x="140" y="215" text-anchor="middle" class="tiny">ack 41</text><rect x="251" y="278" width="156" height="20" rx="10" class="badge"/><text x="329" y="292" text-anchor="middle" class="badge-text">HW: 41 → 42</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">下一轮 Fetch 才报告复制进度</span><span class="lang-en">The next fetch reports replication progress</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 652 769" class="board" style="--drawing-width:652" role="img" aria-labelledby="d3s4t d3s4d">
+            <title id="d3s4t">下一轮 Fetch 才报告复制进度 / The next fetch reports replication progress</title>
+            <desc id="d3s4d">Follower 1 的 Fetch(42) 表明 41 已追加，Leader 才能在此稳定 ISR 中把 HW 推至 42，继而向生产者确认 41。 Follower 1 fetches from 42, proving its local append of 41. In this stable ISR the leader advances HW to 42 and then acknowledges 41 to the producer.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d3s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d3s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">Follower 1 下一轮 Fetch 报告 next=42，Leader 才确认两个 ISR 副本都有记录 41，随后把 HW 推进到 42，并向 Producer 确认 41。min=2 是最低门槛；如果 ISR 仍有三份，就要等全部三份，不能任选两份。</span><span class="lang-en">Follower 1 reports next=42 in its next Fetch, so Leader knows both ISR replicas have 41, advances HW to 42 and replies ack 41. min=2 is a threshold; an ISR of three still waits for all three, not any two votes.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s5t d3s5d">
-          <title id="d3s5t">Fetch respects the replicated prefix</title>
-          <desc id="d3s5d">Consumer sends Fetch41 to Leader and receives record41. Follower2 fetches for catch-up outside ISR; its muted paths are not on the ack wait.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="180" y="18" width="590" height="366" rx="18" class="boundary"/><text x="196" y="38" class="tiny">P7 · RF=3 · ELR=0</text>
-          <circle cx="44" cy="166" r="12" class="box"/><path d="M24 212 Q44 180 64 212" class="wire"/><text x="44" y="234" text-anchor="middle" class="label">Producer</text>
-          <path d="M210 150 V235 A90 12 0 0 0 390 235 V150" class="store"/><ellipse cx="300" cy="150" rx="90" ry="12" class="store"/><text x="300" y="202.5" text-anchor="middle" class="label">Leader</text><text x="300" y="220.5" text-anchor="middle" class="sub">local append 41</text>
-          <path d="M70 181 L200 181" class="wire"/><polygon points="210,181 200,186 200,176" class="head"/><text x="120" y="173" text-anchor="middle" class="tiny">Produce 41</text>
-          <rect x="194" y="53" width="552" height="211" rx="18" class="boundary"/><text x="210" y="73" class="tiny">ISR: Leader + Follower 1</text>
-          <path d="M540 95 V160 A95 12 0 0 0 730 160 V95" class="store"/><ellipse cx="635" cy="95" rx="95" ry="12" class="store"/><text x="635" y="137.5" text-anchor="middle" class="label">Follower 1</text><text x="635" y="155.5" text-anchor="middle" class="sub">ISR / target 41</text>
-          <path d="M210 199 L80 199" class="wire reply"/><polygon points="70,199 80,194 80,204" class="head reply"/><text x="140" y="215" text-anchor="middle" class="tiny">ack 41</text><rect x="251" y="278" width="156" height="20" rx="10" class="badge"/><text x="329" y="292" text-anchor="middle" class="badge-text">HW: 41 → 42</text>
-          <g class="muted"><path d="M390 199 L472 199 Q480 199 480 191 L480 156 Q480 148 488 148 L530 148" class="wire reply"/><polygon points="540,148 530,153 530,143" class="head reply"/><text x="430" y="215" text-anchor="middle" class="tiny">record 41</text></g>
-          <path d="M540 130 L468 130 Q460 130 460 138 L460 173 Q460 181 452 181 L400 181" class="wire"/><polygon points="390,181 400,176 400,186" class="head"/><text x="459" y="114" text-anchor="middle" class="tiny">Fetch 42 / stored 41</text>
-          <g class="is-new">
-            <rect x="30" y="280" width="130" height="70" rx="12" class="box"/><text x="95" y="312" text-anchor="middle" class="label">Consumer</text><text x="95" y="331" text-anchor="middle" class="sub">read record 41</text>
-            <path d="M160 301 L167.5 301 Q175 301 175 293.5 L175 225 Q175 217 183 217 L200 217" class="wire"/><polygon points="210,217 200,222 200,212" class="head"/><path d="M210 235 L202.5 235 Q195 235 195 242.5 L195 311 Q195 319 187 319 L170 319" class="wire reply"/><polygon points="160,319 170,314 170,324" class="head reply"/><text x="37" y="263" class="tiny">Fetch 41 / records</text>
-            <path d="M540 292 V340 A95 12 0 0 0 730 340 V292" class="store"/><ellipse cx="635" cy="292" rx="95" ry="12" class="store"/><text x="635" y="326" text-anchor="middle" class="label">Follower 2</text><text x="635" y="344" text-anchor="middle" class="sub">outside ISR / lag</text>
-            <path d="M540 300 L518 300 Q510 300 510 292 L510 243 Q510 235 502 235 L400 235" class="wire muted"/><polygon points="390,235 400,230 400,240" class="head muted"/><path d="M390 225 L482 225 Q490 225 490 233 L490 310 Q490 318 498 318 L530 318" class="wire reply muted"/><polygon points="540,318 530,323 530,313" class="head reply muted"/><text x="400" y="365" text-anchor="middle" class="tiny">catch-up; ack does not wait</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">已提交前缀与落后副本追赶</span><span class="lang-en">Visible prefix versus replica catch-up</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 866 654" class="board" style="--drawing-width:866" role="img" aria-labelledby="d3s5t d3s5d">
+            <title id="d3s5t">已提交前缀与落后副本追赶 / Visible prefix versus replica catch-up</title>
+            <desc id="d3s5d">本例 ISR 中的 Leader 与 Follower 1 都有 41。HW=42 时消费者能读 41；Follower 2 在 ISR 外追赶，不参与此次确认。 With 41 on both ISR replicas, HW is 42. A consumer may fetch 41; the lagging replica can catch up independently of the acknowledgement.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d3s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d3s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">完整图中，Consumer 从 Leader 拉到记录 41，42 仍不可见。Follower 2 在 ISR 之外继续追赶，不影响这次追加确认。采用事务读取时，还要检查稳定事务边界，不能只看 HW。</span><span class="lang-en">Consumer fetches 41 from Leader; 42 is not visible yet. Follower 2 catches up outside ISR without delaying this ack. Transactional reads also need the stable transaction boundary, not only HW.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>这组图假设副本成员稳定，没有待加入 ISR 的副本，也没有重分配竞态。</strong>ISR={Leader,Follower1}。Leader 追加 41 后，日志末端 LEO=42，但 HW 仍为 41。Follower1 先 Fetch 并追加 41，再在下一轮 Fetch(next=42) 中报告进度，Leader 才把 HW 推进到 42，并确认 41。HW 是排他上界，普通读取只能得到 offset&lt;HW 的记录。Follower2 在 ISR 外追赶，不影响这次确认。<a href="#ref-1">[1]</a></p><p><code>acks=all</code> 要等待 ISR 中的全部副本，<code>min=2</code> 则规定成功所需的最低数量，计数包含 Leader。ISR 有三份时，不能任选两份。ISR 副本数低于门槛时，追加前或追加后都可能报 NotEnoughReplicas，因此收到错误不总能说明记录没有写入。在 4.1.2 中，严格的 minISR 规则还会在 ISR 低于 min 时阻止 HW 推进；显式设置 ELR=0，也不会恢复为旧版行为。真实实现还考虑待加入副本等状态，这组图只说明稳定成员下的路径，不是完整的 broker 算法。<a href="#ref-3">[3]</a><a href="#ref-16">[16]</a></p><p><strong>复制进度不等于磁盘刷写 fsync。</strong>各台机器上的日志可能先写入页缓存；acks=all 不能证明每条记录都已在每个副本完成磁盘 flush。它的安全性依赖至少一份安全副本存活、存储没有损坏，以及选举过程安全等条件。电源、磁盘或机房共同失效，需要另行设计耐久性与故障域方案。按 A1 的配置，没有安全候选者时就应等待，不能让缺少已确认记录 41 的落后副本接任 Leader。<a href="#ref-1">[1]</a><a href="#ref-2">[2]</a><a href="#ref-8">[8]</a></p><p><code>read_uncommitted</code> 的名称只涉及事务过滤，它也不能读取仅在 Leader 上的日志尾部。<code>read_committed</code> 还受稳定事务边界 LSO 限制。例如 HW 已到 46，但 offset 42 处的事务尚未完成，就只能读到 42 之前，连非事务记录 44 也需要等待；已经中止的事务记录也会被过滤。<a href="#ref-4">[4]</a><a href="#ref-6">[6]</a></p></div><div class="lang-en"><p><strong>This deck assumes stable membership with no pending ISR admission or reassignment.</strong> ISR={Leader,Follower 1}. Appending 41 makes Leader LEO=42 but leaves HW=41. Follower 1 Fetches and appends 41, then a later Fetch(next 42) reports its progress; Leader advances HW=42 and acknowledges 41. HW is exclusive: ordinary reads stop before it. Follower 2 outside ISR does not delay this ack. <a href="#ref-1">[1]</a></p><p><code>acks=all</code> waits for the ISR; <code>min=2</code> is the minimum success threshold, including Leader. An ISR of three is not any two votes. NotEnoughReplicas can occur before or after append, so errors need not mean absence. In 4.1.2 strict minISR also blocks HW advancement below min, even with ELR0. The implementation considers pending admissions too; this is not a complete broker algorithm. <a href="#ref-3">[3]</a><a href="#ref-16">[16]</a></p><p><strong>Replication progress is not fsync.</strong> Each machine may first hold writes in page cache. An acks-all response does not certify a per-record flush on every disk. Its safety depends on a surviving safe copy, working storage, and safe elections; correlated power, disk, or site loss needs a separate durability and placement plan. Under A1, wait without a safe candidate rather than promote a replica missing acknowledged 41. <a href="#ref-1">[1]</a><a href="#ref-2">[2]</a><a href="#ref-8">[8]</a></p><p><code>read_uncommitted</code> still cannot read a leader-only tail; its name concerns transactions. <code>read_committed</code> also respects LSO: if HW=46 includes an open transaction starting 42, it stops before 42, can withhold nontransactional 44 too, and filters aborted transactions. <a href="#ref-4">[4]</a><a href="#ref-6">[6]</a></p></div></div>
@@ -349,100 +290,74 @@ egress B/s = peak B/s × [(RF − 1) + 2 groups] + replay + repair
 
 <section>
 <h2><span class="lang-zh">4 · 消费位点：按实际交付顺序提交完成前缀</span><span class="lang-en">4 · Consumer checkpoints: commit the completed prefix</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s1t d4s1d">
-          <title id="d4s1t">One assignment is not one successful effect</title>
-          <desc id="d4s1d">C1 sends Fetch P7 to Leader and receives records. Only C1 data fetch is expanded in this group-management diagram.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">BILLING GROUP · assignment and checkpoint are different RPCs</text>
-            <rect x="50" y="95" width="140" height="65" rx="12" class="box"/><text x="120" y="124.5" text-anchor="middle" class="label">C1</text><text x="120" y="143.5" text-anchor="middle" class="sub">owns P7</text>
-            <rect x="550" y="70" width="170" height="110" rx="12" class="box"/><text x="635" y="122" text-anchor="middle" class="label">Leader</text><text x="635" y="141" text-anchor="middle" class="sub">P7 / P8 data</text>
-            <path d="M190 117 L540 117" class="wire"/><polygon points="550,117 540,122 540,112" class="head"/><text x="370" y="109" text-anchor="middle" class="tiny">Fetch P7</text><path d="M550 135 L200 135" class="wire reply"/><polygon points="190,135 200,130 200,140" class="head reply"/><text x="370" y="151" text-anchor="middle" class="tiny">records</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">收到记录，不等于效果完成</span><span class="lang-en">Receiving records does not finish their effects</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 438 372" class="board" style="--drawing-width:438" role="img" aria-labelledby="d4s1t d4s1d">
+            <title id="d4s1t">收到记录，不等于效果完成 / Receiving records does not finish their effects</title>
+            <desc id="d4s1d">C1 持有 P7 并向其 Leader 拉取。收到批次不是业务完成，也不是位点提交。 C1 owns P7 and fetches from its leader. Delivery of the batch neither completes its effects nor commits a checkpoint.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d4s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d4s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先展开 C1 的数据读取：它向 Leader 发起 Fetch 并收到记录。48 个分区决定了组内成员并行上限；32 个成员平均各分到 1.5 个分区。收到记录，只表示数据已经交付，还不表示业务效果已经完成。</span><span class="lang-en">Only C1 data Fetch is expanded. Forty-eight partitions cap member parallelism; 32 members average 1.5 partitions each, and receiving a record is not completing its effect.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s2t d4s2d">
-          <title id="d4s2t">Group ownership is broker coordination</title>
-          <desc id="d4s2d">C2 sends Group RPC to Group coordinator and receives assignment or ack. Leader remains the data-fetch endpoint.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">BILLING GROUP · assignment and checkpoint are different RPCs</text>
-          <rect x="50" y="95" width="140" height="65" rx="12" class="box"/><text x="120" y="124.5" text-anchor="middle" class="label">C1</text><text x="120" y="143.5" text-anchor="middle" class="sub">owns P7</text>
-          <rect x="550" y="70" width="170" height="110" rx="12" class="box"/><text x="635" y="122" text-anchor="middle" class="label">Leader</text><text x="635" y="141" text-anchor="middle" class="sub">P7 / P8 data</text>
-          <path d="M190 117 L540 117" class="wire"/><polygon points="550,117 540,122 540,112" class="head"/><text x="370" y="109" text-anchor="middle" class="tiny">Fetch P7</text><path d="M550 135 L200 135" class="wire reply"/><polygon points="190,135 200,130 200,140" class="head reply"/><text x="370" y="151" text-anchor="middle" class="tiny">records</text>
-          <g class="is-new">
-            <rect x="50" y="230" width="140" height="65" rx="12" class="box"/><text x="120" y="259.5" text-anchor="middle" class="label">C2</text><text x="120" y="278.5" text-anchor="middle" class="sub">old owner of P8</text>
-            <rect x="350" y="210" width="190" height="80" rx="12" class="box"/><text x="445" y="247" text-anchor="middle" class="label">Group coordinator</text><text x="445" y="266" text-anchor="middle" class="sub">broker / member epoch</text>
-            <path d="M190 252 L340 252" class="wire"/><polygon points="350,252 340,257 340,247" class="head"/><text x="270" y="244" text-anchor="middle" class="tiny">Group RPC</text><path d="M350 270 L200 270" class="wire reply"/><polygon points="190,270 200,265 200,275" class="head reply"/><text x="270" y="286" text-anchor="middle" class="tiny">assignment / ack</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">C2 另外连接组协调器（Group coordinator），发送成员管理与位点提交 RPC。协调器可以和分区 Leader 位于同一台 broker，但两者职责不同；控制器不负责向消费者发送业务记录。</span><span class="lang-en">C2 separately sends membership and commit RPCs to Group coordinator. It can share a broker with Leader but has a different role; controllers do not send business records to consumers.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">数据读取与组管理走不同的职责</span><span class="lang-en">Data fetch and group management have different endpoints</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 570 252" class="board" style="--drawing-width:570" role="img" aria-labelledby="d4s2t d4s2d">
+            <title id="d4s2t">数据读取与组管理走不同的职责 / Data fetch and group management have different endpoints</title>
+            <desc id="d4s2d">C1 向分区 Leader 读取 P7；C2 向组协调器发送心跳或提交位点。这是两类 RPC 的依赖图，不是先后关系。 C1 fetches P7 from its leader. C2 sends membership and checkpoint RPCs to the group coordinator. These are separate dependencies, not a sequence.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d4s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d4s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">箭头指向 RPC 接收方。上行的 Leader 向 C1 返回记录；下行的组协调器向 C2 返回分配或提交确认。两个角色可同在一台 broker 上，控制器不负责投递业务记录。</span><span class="lang-en">Arrows point to the RPC endpoint. The leader returns records to C1; the group coordinator returns an assignment or commit result to C2. The roles can share a broker. Controllers do not deliver business records.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s3t d4s3d">
-          <title id="d4s3t">A checkpoint is stored after the effect</title>
-          <desc id="d4s3d">Group coordinator appends the billing P8 checkpoint to Group offsets and receives its storage ack before replying to C2.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">BILLING GROUP · assignment and checkpoint are different RPCs</text>
-          <rect x="50" y="95" width="140" height="65" rx="12" class="box"/><text x="120" y="124.5" text-anchor="middle" class="label">C1</text><text x="120" y="143.5" text-anchor="middle" class="sub">owns P7</text>
-          <rect x="550" y="70" width="170" height="110" rx="12" class="box"/><text x="635" y="122" text-anchor="middle" class="label">Leader</text><text x="635" y="141" text-anchor="middle" class="sub">P7 / P8 data</text>
-          <path d="M190 117 L540 117" class="wire"/><polygon points="550,117 540,122 540,112" class="head"/><text x="370" y="109" text-anchor="middle" class="tiny">Fetch P7</text><path d="M550 135 L200 135" class="wire reply"/><polygon points="190,135 200,130 200,140" class="head reply"/><text x="370" y="151" text-anchor="middle" class="tiny">records</text>
-          <rect x="50" y="230" width="140" height="65" rx="12" class="box"/><text x="120" y="259.5" text-anchor="middle" class="label">C2</text><text x="120" y="278.5" text-anchor="middle" class="sub">old owner of P8</text>
-          <rect x="350" y="210" width="190" height="80" rx="12" class="box"/><text x="445" y="247" text-anchor="middle" class="label">Group coordinator</text><text x="445" y="266" text-anchor="middle" class="sub">broker / member epoch</text>
-          <path d="M190 252 L340 252" class="wire"/><polygon points="350,252 340,257 340,247" class="head"/><text x="270" y="244" text-anchor="middle" class="tiny">Group RPC</text><path d="M350 270 L200 270" class="wire reply"/><polygon points="190,270 200,265 200,275" class="head reply"/><text x="270" y="286" text-anchor="middle" class="tiny">assignment / ack</text>
-          <g class="is-new">
-            <path d="M570 250 V315 A80 12 0 0 0 730 315 V250" class="store"/><ellipse cx="650" cy="250" rx="80" ry="12" class="store"/><text x="650" y="292.5" text-anchor="middle" class="label">Group offsets</text><text x="650" y="310.5" text-anchor="middle" class="sub">billing / P8 / next</text>
-            <path d="M540 252 L560 252" class="wire"/><polygon points="570,252 560,257 560,247" class="head"/><path d="M570 270 L550 270" class="wire reply"/><polygon points="540,270 550,265 550,275" class="head reply"/><text x="553" y="230" text-anchor="middle" class="tiny">log</text><text x="650" y="220" text-anchor="middle" class="tiny">after effect: commit next=42</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">先完成效果，再持久提交 next=42</span><span class="lang-en">Persist next=42 only after the effect</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 692 560" class="board" style="--drawing-width:692" role="img" aria-labelledby="d4s3t d4s3d">
+            <title id="d4s3t">先完成效果，再持久提交 next=42 / Persist next=42 only after the effect</title>
+            <desc id="d4s3d">P8 的 41 已处理后，C2 提交 42。组协调器先写入 Billing 的组位点日志，再确认提交；Audit 不受影响。 After processing P8 offset 41, C2 commits 42. The coordinator stores the Billing checkpoint before acknowledging; Audit is unaffected.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d4s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d4s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">本地业务效果完成后，C2 提交 next=42，组协调器先持久保存该组位点，再返回确认。GroupOffset 以消费组、主题、分区为主键，所以 Billing 提交后，Audit 的位点不会跟着前进。</span><span class="lang-en">After the local effect, C2 commits next 42 and the coordinator persists the checkpoint before replying. GroupOffset is keyed by group, topic and partition; Audit does not advance with Billing.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s4t d4s4d">
-          <title id="d4s4t">Move ownership with a new member epoch</title>
-          <desc id="d4s4d">C3 joins via consumer group heartbeats and receives P8 with its own member epoch. This is not a shared group generation. C2 is paused or revoked; C1 keeps P7.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">BILLING GROUP · assignment and checkpoint are different RPCs</text>
-          <rect x="50" y="95" width="140" height="65" rx="12" class="box"/><text x="120" y="124.5" text-anchor="middle" class="label">C1</text><text x="120" y="143.5" text-anchor="middle" class="sub">owns P7</text>
-          <rect x="550" y="70" width="170" height="110" rx="12" class="box"/><text x="635" y="122" text-anchor="middle" class="label">Leader</text><text x="635" y="141" text-anchor="middle" class="sub">P7 / P8 data</text>
-          <path d="M190 117 L540 117" class="wire"/><polygon points="550,117 540,122 540,112" class="head"/><text x="370" y="109" text-anchor="middle" class="tiny">Fetch P7</text><path d="M550 135 L200 135" class="wire reply"/><polygon points="190,135 200,130 200,140" class="head reply"/><text x="370" y="151" text-anchor="middle" class="tiny">records</text>
-          <rect x="50" y="230" width="140" height="65" rx="12" class="box"/><text x="120" y="259.5" text-anchor="middle" class="label">C2</text><text x="120" y="278.5" text-anchor="middle" class="sub">old owner of P8</text>
-          <rect x="350" y="210" width="190" height="80" rx="12" class="box"/><text x="445" y="247" text-anchor="middle" class="label">Group coordinator</text><text x="445" y="266" text-anchor="middle" class="sub">broker / member epoch</text>
-          <path d="M190 252 L340 252" class="wire"/><polygon points="350,252 340,257 340,247" class="head"/><text x="270" y="244" text-anchor="middle" class="tiny">Group RPC</text><path d="M350 270 L200 270" class="wire reply"/><polygon points="190,270 200,265 200,275" class="head reply"/><text x="270" y="286" text-anchor="middle" class="tiny">assignment / ack</text>
-          <path d="M570 250 V315 A80 12 0 0 0 730 315 V250" class="store"/><ellipse cx="650" cy="250" rx="80" ry="12" class="store"/><text x="650" y="292.5" text-anchor="middle" class="label">Group offsets</text><text x="650" y="310.5" text-anchor="middle" class="sub">billing / P8 / next</text>
-          <path d="M540 252 L560 252" class="wire"/><polygon points="570,252 560,257 560,247" class="head"/><path d="M570 270 L550 270" class="wire reply"/><polygon points="540,270 550,265 550,275" class="head reply"/><text x="553" y="230" text-anchor="middle" class="tiny">log</text><text x="650" y="220" text-anchor="middle" class="tiny">after effect: commit next=42</text>
-          <g class="is-new">
-            <rect x="790" y="310" width="130" height="65" rx="12" class="box"/><text x="855" y="339.5" text-anchor="middle" class="label">C3</text><text x="855" y="358.5" text-anchor="middle" class="sub">new owner P8</text>
-            <path d="M790 331 L768 331 Q760 331 760 339 L760 341 Q760 349 752 349 L508 349 Q500 349 500 341 L500 300" class="wire"/><polygon points="500,290 505,300 495,300" class="head"/><text x="650" y="341" text-anchor="middle" class="tiny">join / heartbeat</text><path d="M520 290 L520 364 Q520 372 528 372 L762 372 Q770 372 770 364 L770 354 Q770 349 775 349 L780 349" class="wire reply"/><polygon points="790,349 780,354 780,344" class="head reply"/><text x="650" y="365" text-anchor="middle" class="tiny">assign P8</text>
-            <rect x="50" y="329" width="170" height="20" rx="10" class="badge"/><text x="135" y="343" text-anchor="middle" class="badge-text">C2 paused / revoked</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">P7 不动，P8 换主</span><span class="lang-en">P7 stays while P8 changes hands</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 752 212" class="board mq-state" style="--drawing-width:752" role="img" aria-labelledby="d4s4t d4s4d">
+            <title id="d4s4t">P7 不动，P8 换主 / P7 stays while P8 changes hands</title>
+            <desc id="d4s4d">增量再均衡只转移 P8。C2 暂停或失去分配；C3 通过组心跳取得 P8 与自己的 member epoch，P7 仍由 C1 处理。 An incremental rebalance moves only P8. C2 pauses or loses it, C3 obtains it via a group heartbeat with its own member epoch, and C1 keeps P7.</desc>
+            <text x="181" y="35" class="sub">交接前 / Before</text>
+            <text x="400" y="35" class="sub">交接窗口 / Handoff</text>
+            <text x="624" y="35" class="sub">交接后 / After</text>
+            <text x="20" y="89" class="left">P7</text>
+            <rect x="89" y="52" width="184" height="58" rx="8" class="sand"/><text x="181" y="88">C1</text>
+            <rect x="299" y="52" width="202" height="58" rx="8" class="sand"/><text x="400" y="88">C1 · 继续 / active</text>
+            <rect x="525" y="52" width="197" height="58" rx="8" class="sand"/><text x="623" y="88">C1</text>
+            <text x="20" y="171" class="left">P8</text>
+            <rect x="89" y="127" width="184" height="70" rx="8" class="sand"/><text x="181" y="169">C2</text>
+            <rect x="299" y="127" width="202" height="70" rx="8" class="pause"/><text x="400" y="160">暂停或撤销</text><text x="400" y="183" class="sub">pause / revoke</text>
+            <rect x="525" y="127" width="197" height="70" rx="8" class="sand"/><text x="623" y="160">C3</text><text x="623" y="183" class="sub">其代次 / its epoch</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">C3 通过消费组心跳加入，以自己的成员代次 member epoch 接手 P8，而不是使用全组共用的 generation；C2 则暂停或失去所有权。采用增量再均衡协议时，没有转移的 P7 可以继续处理；P8 仍需经过交接窗口，不能承诺零停顿。</span><span class="lang-en">C3 joins through group heartbeats and receives P8 with its own member epoch, not a shared group generation; C2 pauses or loses ownership. Incremental rebalance can keep P7 running, but the moved partition still has a handoff window.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s5t d4s5d">
-          <title id="d4s5t">Fence a stale commit, not a remote effect</title>
-          <desc id="d4s5d">Later C2 resumes with a stale epoch; Group coordinator rejects its commit. Prior normal RPC path is muted and the rejection travels back to C2.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="24" y="18" width="912" height="366" rx="18" class="boundary"/><text x="40" y="38" class="tiny">BILLING GROUP · assignment and checkpoint are different RPCs</text>
-          <rect x="50" y="95" width="140" height="65" rx="12" class="box"/><text x="120" y="124.5" text-anchor="middle" class="label">C1</text><text x="120" y="143.5" text-anchor="middle" class="sub">owns P7</text>
-          <rect x="550" y="70" width="170" height="110" rx="12" class="box"/><text x="635" y="122" text-anchor="middle" class="label">Leader</text><text x="635" y="141" text-anchor="middle" class="sub">P7 / P8 data</text>
-          <path d="M190 117 L540 117" class="wire"/><polygon points="550,117 540,122 540,112" class="head"/><text x="370" y="109" text-anchor="middle" class="tiny">Fetch P7</text><path d="M550 135 L200 135" class="wire reply"/><polygon points="190,135 200,130 200,140" class="head reply"/><text x="370" y="151" text-anchor="middle" class="tiny">records</text>
-          <rect x="50" y="230" width="140" height="65" rx="12" class="box"/><text x="120" y="259.5" text-anchor="middle" class="label">C2</text><text x="120" y="278.5" text-anchor="middle" class="sub">old owner of P8</text>
-          <rect x="350" y="210" width="190" height="80" rx="12" class="box"/><text x="445" y="247" text-anchor="middle" class="label">Group coordinator</text><text x="445" y="266" text-anchor="middle" class="sub">broker / member epoch</text>
-          <path d="M570 250 V315 A80 12 0 0 0 730 315 V250" class="store"/><ellipse cx="650" cy="250" rx="80" ry="12" class="store"/><text x="650" y="292.5" text-anchor="middle" class="label">Group offsets</text><text x="650" y="310.5" text-anchor="middle" class="sub">billing / P8 / next</text>
-          <path d="M540 252 L560 252" class="wire"/><polygon points="570,252 560,257 560,247" class="head"/><path d="M570 270 L550 270" class="wire reply"/><polygon points="540,270 550,265 550,275" class="head reply"/><text x="553" y="230" text-anchor="middle" class="tiny">log</text><text x="650" y="220" text-anchor="middle" class="tiny">after effect: commit next=42</text>
-          <rect x="790" y="310" width="130" height="65" rx="12" class="box"/><text x="855" y="339.5" text-anchor="middle" class="label">C3</text><text x="855" y="358.5" text-anchor="middle" class="sub">new owner P8</text>
-          <path d="M790 331 L768 331 Q760 331 760 339 L760 341 Q760 349 752 349 L508 349 Q500 349 500 341 L500 300" class="wire"/><polygon points="500,290 505,300 495,300" class="head"/><text x="650" y="341" text-anchor="middle" class="tiny">join / heartbeat</text><path d="M520 290 L520 364 Q520 372 528 372 L762 372 Q770 372 770 364 L770 354 Q770 349 775 349 L780 349" class="wire reply"/><polygon points="790,349 780,354 780,344" class="head reply"/><text x="650" y="365" text-anchor="middle" class="tiny">assign P8</text>
-          <rect x="50" y="329" width="170" height="20" rx="10" class="badge"/><text x="135" y="343" text-anchor="middle" class="badge-text">C2 paused / revoked</text>
-          <path d="M190 252 L340 252" class="wire fail"/><polygon points="350,252 340,257 340,247" class="head fail"/><text x="270" y="244" text-anchor="middle" class="tiny">Group RPC</text><path d="M350 270 L200 270" class="wire fail"/><polygon points="190,270 200,265 200,275" class="head fail"/><text x="270" y="286" text-anchor="middle" class="tiny">fenced</text>
-          <g class="is-new">
-            <text x="360" y="200" class="tiny">later: C2 resumes with stale epoch</text><rect x="250" y="322" width="200" height="20" rx="10" class="badge"/><text x="350" y="336" text-anchor="middle" class="badge-text">old commit rejected</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">旧成员的提交被拒绝</span><span class="lang-en">Fencing rejects the old owner’s commit</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 712 560" class="board" style="--drawing-width:712" role="img" aria-labelledby="d4s5t d4s5d">
+            <title id="d4s5t">旧成员的提交被拒绝 / Fencing rejects the old owner’s commit</title>
+            <desc id="d4s5d">P8 已分给 C3。恢复的 C2 以过期成员代次提交位点，组协调器明确拒绝；隔离不能撤回外部业务调用。 C3 owns P8. When C2 resumes and commits with its stale member epoch, the coordinator explicitly rejects it. Fencing cannot undo external effects.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d4s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d4s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">最后一帧中，旧 C2 恢复后带着过期代次提交，协调器会拒绝它。这种隔离（fencing）能阻止旧成员推进 Kafka 位点，却不能撤回已经发到外部系统的调用；业务幂等与停止旧任务仍需单独处理。</span><span class="lang-en">The final diagram fences a commit from resumed stale C2. This blocks an old Kafka checkpoint, not an external call already sent; business idempotency and stopping old work remain necessary.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>先分清拉取位置 position、实际交付记录的完成前缀，以及已提交位点 committed。</strong>一次 poll 拿到 41–50 后，本地 position 可以到 51，但业务效果还没完成，不能据此提交 51。下面的 Java 17 代码只跟踪一个分区的一批实际交付记录，每批最多 500 条。处理期间暂停该分区，poll 线程仍继续处理消费组协议。工作线程把成功结果放入邮箱，由同一个 poll 线程调用 completed；它们不并发调用 KafkaConsumer。<a href="#ref-4">[4]</a></p><p>代码的输入是按升序排列的实际 offset，以及<strong>本次 poll 的 nextOffsets 终点</strong>；输出是第一条未完成记录的 offset，全部完成后才使用终点。offset 可能不连续。例如实际交付 [41,45,50]，终点为 53：先完成 50，仍只能提交 41；再完成 41，可以提交 45；全部完成后才提交 53。不存在的 42–44 无需等待，尚未完成的 45 则不能越过。<a href="#ref-14">[14]</a></p></div><div class="lang-en"><p><strong>Separate position, completion frontier, and committed position.</strong> Polling 41–50 can make position 51 before effects finish. This Java 17 tracker holds one bounded batch per partition, at most 500 records. Pause that partition while the poll thread continues membership work. Workers send completion messages to that thread; they never call KafkaConsumer concurrently. <a href="#ref-4">[4]</a></p><p>Inputs are sorted delivered offsets and <strong>that poll’s nextOffsets terminal</strong>. The output is the first unfinished delivered offset, or the terminal after all finish. For [41,45,50] ending 53, finishing 50 leaves 41; finishing 41 permits 45; completing all permits 53. Missing 42–44 are not tasks, and unfinished 45 cannot be skipped. <a href="#ref-14">[14]</a></p></div></div><pre data-language="Java 17 · teaching excerpt" data-kind="teaching" data-source="PartitionProgress.java"><code>public List&lt;Ticket&gt; register(List&lt;Long&gt; offsets, long polledNext) {
@@ -574,96 +489,66 @@ onPartitionsAssigned(partitions):
 
 <section>
 <h2><span class="lang-zh">5 · 重放：本地业务事务与 Kafka 事务分别保证什么</span><span class="lang-en">5 · Replay: separate local effects from Kafka transactions</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s1t d5s1d">
-          <title id="d5s1t">Fetch position precedes a durable effect</title>
-          <desc id="d5s1d">Consumer fetches41 from Leader and receives record41. Processing and offset commit have not occurred.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <text x="30" y="30" class="tiny">TWO ALTERNATIVES · the Kafka transaction excludes Business DB</text>
-            <rect x="40" y="140" width="170" height="80" rx="12" class="box"/><text x="125" y="177" text-anchor="middle" class="label">Consumer</text><text x="125" y="196" text-anchor="middle" class="sub">event_id=9001</text>
-            <path d="M310 130 V220 A90 12 0 0 0 490 220 V130" class="store"/><ellipse cx="400" cy="130" rx="90" ry="12" class="store"/><text x="400" y="185" text-anchor="middle" class="label">Leader</text><text x="400" y="203" text-anchor="middle" class="sub">input P8 / record 41</text>
-            <path d="M210 171 L300 171" class="wire"/><polygon points="310,171 300,176 300,166" class="head"/><text x="260" y="163" text-anchor="middle" class="tiny">Fetch 41</text><path d="M310 189 L220 189" class="wire reply"/><polygon points="210,189 220,184 220,194" class="head reply"/><text x="260" y="205" text-anchor="middle" class="tiny">record 41</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">poll 的位置不是可靠检查点</span><span class="lang-en">Poll position is not a durable checkpoint</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 438 372" class="board" style="--drawing-width:438" role="img" aria-labelledby="d5s1t d5s1d">
+            <title id="d5s1t">poll 的位置不是可靠检查点 / Poll position is not a durable checkpoint</title>
+            <desc id="d5s1d">消费者收到输入分区 P8 的记录 41。本地拉取位置可以前移，但业务效果和 next=42 都未提交。 The consumer receives P8 record 41. Its local fetch position may advance, but neither its effect nor checkpoint 42 is committed.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d5s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d5s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">poll 可以先推进本地 position，业务处理此时还未完成；重启后要从已提交位点恢复。图中的输入记录是 offset 41，处理完成后才提交 42，不能用 poll 的最新位置越过未完成任务。</span><span class="lang-en">poll may advance local position before processing. Restart uses committed position. Record 41 is the input and next 42 is the later checkpoint; do not commit past unfinished tasks.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s2t d5s2d">
-          <title id="d5s2t">Deduplication and effect share a database transaction</title>
-          <desc id="d5s2d">Consumer executes one transaction on Business DB containing unique inbox event9001 and ledger update. The DB returns effect committed to Consumer.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <text x="30" y="30" class="tiny">TWO ALTERNATIVES · the Kafka transaction excludes Business DB</text>
-          <rect x="40" y="140" width="170" height="80" rx="12" class="box"/><text x="125" y="177" text-anchor="middle" class="label">Consumer</text><text x="125" y="196" text-anchor="middle" class="sub">event_id=9001</text>
-          <path d="M310 130 V220 A90 12 0 0 0 490 220 V130" class="store"/><ellipse cx="400" cy="130" rx="90" ry="12" class="store"/><text x="400" y="185" text-anchor="middle" class="label">Leader</text><text x="400" y="203" text-anchor="middle" class="sub">input P8 / record 41</text>
-          <path d="M210 171 L300 171" class="wire"/><polygon points="310,171 300,176 300,166" class="head"/><text x="260" y="163" text-anchor="middle" class="tiny">Fetch 41</text><path d="M310 189 L220 189" class="wire reply"/><polygon points="210,189 220,184 220,194" class="head reply"/><text x="260" y="205" text-anchor="middle" class="tiny">record 41</text>
-          <g class="is-new">
-            <path d="M310 295 V355 A90 12 0 0 0 490 355 V295" class="store"/><ellipse cx="400" cy="295" rx="90" ry="12" class="store"/><text x="400" y="335" text-anchor="middle" class="label">Business DB</text><text x="400" y="353" text-anchor="middle" class="sub">inbox + ledger</text>
-            <path d="M120 220 L120 304 Q120 312 128 312 L300 312" class="wire"/><polygon points="310,312 300,317 300,307" class="head"/><text x="215" y="304" text-anchor="middle" class="tiny">one local DB transaction</text><path d="M310 330 L148 330 Q140 330 140 322 L140 230" class="wire reply"/><polygon points="140,220 145,230 135,230" class="head reply"/><text x="215" y="346" text-anchor="middle" class="tiny">effect committed</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">去重与账本必须在同一本地事务中</span><span class="lang-en">Deduplication and ledger update share a local transaction</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 511 390" class="board" style="--drawing-width:511" role="img" aria-labelledby="d5s2t d5s2d">
+            <title id="d5s2t">去重与账本必须在同一本地事务中 / Deduplication and ledger update share a local transaction</title>
+            <desc id="d5s2d">消费者将唯一 inbox 记录与账本更新作为同一个业务库事务，数据库在该事务成功后返回；Kafka 的位点不在其中。 The business database atomically commits the unique inbox record and the ledger update. Kafka offsets are outside that local transaction.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d5s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d5s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">数据库在同一事务中提交唯一 event_id 记录与账本更新。如果先单独提交去重记录，再更新账本，崩溃可能留下“记录已去重，业务却没执行”的状态，之后重复消费也无法补回。</span><span class="lang-en">Unique event_id and ledger update commit in one database transaction. Separate dedupe and ledger commits can leave a deduped event with no effect that replay cannot repair.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s3t d5s3d">
-          <title id="d5s3t">An explicit failed commit leaves a replay window</title>
-          <desc id="d5s3d">After the Business DB effect, Consumer sends OffsetCommit42 to the group role in Kafka coordinators and receives an explicit rebalance rejection; stored next remains41. The aggregate box contains distinct group and transaction roles, which may run on different brokers.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <text x="30" y="30" class="tiny">TWO ALTERNATIVES · the Kafka transaction excludes Business DB</text>
-          <rect x="40" y="140" width="170" height="80" rx="12" class="box"/><text x="125" y="177" text-anchor="middle" class="label">Consumer</text><text x="125" y="196" text-anchor="middle" class="sub">event_id=9001</text>
-          <path d="M310 130 V220 A90 12 0 0 0 490 220 V130" class="store"/><ellipse cx="400" cy="130" rx="90" ry="12" class="store"/><text x="400" y="185" text-anchor="middle" class="label">Leader</text><text x="400" y="203" text-anchor="middle" class="sub">input P8 / record 41</text>
-          <path d="M210 171 L300 171" class="wire"/><polygon points="310,171 300,176 300,166" class="head"/><text x="260" y="163" text-anchor="middle" class="tiny">Fetch 41</text><path d="M310 189 L220 189" class="wire reply"/><polygon points="210,189 220,184 220,194" class="head reply"/><text x="260" y="205" text-anchor="middle" class="tiny">record 41</text>
-          <path d="M310 295 V355 A90 12 0 0 0 490 355 V295" class="store"/><ellipse cx="400" cy="295" rx="90" ry="12" class="store"/><text x="400" y="335" text-anchor="middle" class="label">Business DB</text><text x="400" y="353" text-anchor="middle" class="sub">inbox + ledger</text>
-          <path d="M120 220 L120 304 Q120 312 128 312 L300 312" class="wire"/><polygon points="310,312 300,317 300,307" class="head"/><text x="215" y="304" text-anchor="middle" class="tiny">one local DB transaction</text><path d="M310 330 L148 330 Q140 330 140 322 L140 230" class="wire reply"/><polygon points="140,220 145,230 135,230" class="head reply"/><text x="215" y="346" text-anchor="middle" class="tiny">effect committed</text>
-          <g class="is-new">
-            <rect x="660" y="285" width="230" height="70" rx="12" class="box"/><text x="775" y="317" text-anchor="middle" class="label">Kafka coordinators</text><text x="775" y="336" text-anchor="middle" class="sub">group + transaction roles</text>
-            <path d="M210 207 L252 207 Q260 207 260 215 L260 267 Q260 275 268 275 L622 275 Q630 275 630 283 L630 304 Q630 312 638 312 L650 312" class="wire fail"/><polygon points="660,312 650,317 650,307" class="head fail"/><text x="500" y="291" class="tiny">OffsetCommit 42</text><path d="M660 330 L618 330 Q610 330 610 322 L610 265 Q610 257 602 257 L198 257 Q190 257 190 249 L190 230" class="wire fail"/><polygon points="190,220 195,230 185,230" class="head fail"/><text x="430" y="249" text-anchor="middle" class="tiny">explicit rebalance rejection</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">这一帧选择了结果明确的故障：Kafka coordinators 框中的组协调器因再均衡拒绝提交，因此 next 仍为 41。组协调与事务协调是不同职责，也不要求部署在同一台 broker。如果只收到超时，提交结果就是未知，需要读回核对，不能断言位点没有变化。</span><span class="lang-en">This failure is explicit: the group role in Kafka coordinators rejects the rebalance-era commit, so next remains 41. Group and transaction roles are distinct and need not share a broker. A mere timeout is unknown and needs reconciliation, not a claim that the checkpoint stayed unchanged.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">业务已提交，Kafka 位点却被明确拒绝</span><span class="lang-en">The effect commits but the offset is rejected</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 750 560" class="board" style="--drawing-width:750" role="img" aria-labelledby="d5s3t d5s3d">
+            <title id="d5s3t">业务已提交，Kafka 位点却被明确拒绝 / The effect commits but the offset is rejected</title>
+            <desc id="d5s3d">业务库先提交，随后组协调器因再均衡明确拒绝 next=42，可靠位点仍是 41。这不是结果未知的超时。 The database commits first. The group coordinator explicitly rejects next=42 during a rebalance, leaving the stored checkpoint at 41. This is not a timeout.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d5s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d5s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">业务效果已经提交。这里是组协调器明确拒绝位点，不是超时，因此 next 仍为 41。组协调与事务协调是不同职责，不要求部署在同一台 broker。若只收到超时，位点是否改变需要读回核对。</span><span class="lang-en">The effect is committed. Here the group coordinator explicitly rejects the offset, so next remains 41. Group and transaction coordination are distinct roles that need not share a broker. A timeout would leave the outcome unknown and require reconciliation.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s4t d5s4d">
-          <title id="d5s4t">Replay collapses a local duplicate effect</title>
-          <desc id="d5s4d">Replay of41 uses the same unique event_id9001 on Business DB; the local transaction performs no duplicate ledger update.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <text x="30" y="30" class="tiny">TWO ALTERNATIVES · the Kafka transaction excludes Business DB</text>
-          <rect x="40" y="140" width="170" height="80" rx="12" class="box"/><text x="125" y="177" text-anchor="middle" class="label">Consumer</text><text x="125" y="196" text-anchor="middle" class="sub">event_id=9001</text>
-          <path d="M310 130 V220 A90 12 0 0 0 490 220 V130" class="store"/><ellipse cx="400" cy="130" rx="90" ry="12" class="store"/><text x="400" y="185" text-anchor="middle" class="label">Leader</text><text x="400" y="203" text-anchor="middle" class="sub">input P8 / record 41</text>
-          <path d="M210 171 L300 171" class="wire"/><polygon points="310,171 300,176 300,166" class="head"/><text x="260" y="163" text-anchor="middle" class="tiny">Fetch 41</text><path d="M310 189 L220 189" class="wire reply"/><polygon points="210,189 220,184 220,194" class="head reply"/><text x="260" y="205" text-anchor="middle" class="tiny">record 41</text>
-          <path d="M310 295 V355 A90 12 0 0 0 490 355 V295" class="store"/><ellipse cx="400" cy="295" rx="90" ry="12" class="store"/><text x="400" y="335" text-anchor="middle" class="label">Business DB</text><text x="400" y="353" text-anchor="middle" class="sub">inbox + ledger</text>
-          <path d="M120 220 L120 304 Q120 312 128 312 L300 312" class="wire"/><polygon points="310,312 300,317 300,307" class="head"/><text x="215" y="304" text-anchor="middle" class="tiny">one local DB transaction</text><path d="M310 330 L148 330 Q140 330 140 322 L140 230" class="wire reply"/><polygon points="140,220 145,230 135,230" class="head reply"/><text x="215" y="346" text-anchor="middle" class="tiny">effect committed</text>
-          <rect x="660" y="285" width="230" height="70" rx="12" class="box"/><text x="775" y="317" text-anchor="middle" class="label">Kafka coordinators</text><text x="775" y="336" text-anchor="middle" class="sub">group + transaction roles</text>
-          <path d="M210 207 L252 207 Q260 207 260 215 L260 267 Q260 275 268 275 L622 275 Q630 275 630 283 L630 304 Q630 312 638 312 L650 312" class="wire fail"/><polygon points="660,312 650,317 650,307" class="head fail"/><text x="500" y="291" class="tiny">OffsetCommit 42</text><path d="M660 330 L618 330 Q610 330 610 322 L610 265 Q610 257 602 257 L198 257 Q190 257 190 249 L190 230" class="wire fail"/><polygon points="190,220 195,230 185,230" class="head fail"/><text x="430" y="249" text-anchor="middle" class="tiny">explicit rebalance rejection</text>
-          <g class="is-new">
-            <rect x="160" y="80" width="240" height="20" rx="10" class="badge"/><text x="280" y="94" text-anchor="middle" class="badge-text">replay 41: local no-op</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">重放同一事件，不重记账</span><span class="lang-en">Replay the same event without duplicating the ledger entry</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 652 560" class="board" style="--drawing-width:652" role="img" aria-labelledby="d5s4t d5s4d">
+            <title id="d5s4t">重放同一事件，不重记账 / Replay the same event without duplicating the ledger entry</title>
+            <desc id="d5s4d">新消费者重读 41，使用相同业务键查到已有结果，不再更新账本；这仅保证本地业务库的效果。 The new owner fetches 41 again. The same business key yields the existing result without another ledger change; the guarantee stops at this database.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d5s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d5s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">新成员重放 41 时，用同一个唯一键取得已有结果，账本只更新一次。这个保证只覆盖本地数据库事务；如果操作换成银行 RPC，本地数据库中的唯一记录不能替银行保证不重复扣款。</span><span class="lang-en">The new member replays 41 and the unique key returns the existing result, leaving one ledger change. This only covers the local transaction; a database unique row does not dedupe a bank RPC.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s5t d5s5d">
-          <title id="d5s5t">Kafka atomic output and offsets exclude external DB</title>
-          <desc id="d5s5d">Consumer uses its Producer client to write Output log and receive a Produce acknowledgement. The group role stages offsets; the transaction role handles EndTxn and returns the transaction result. These distinct coordinator roles are aggregated in Kafka coordinators. Output and offset staging acknowledgements are not transaction completion. Business DB remains outside; the earlier independent failure path is muted.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <text x="30" y="30" class="tiny">TWO ALTERNATIVES · the Kafka transaction excludes Business DB</text>
-          <rect x="40" y="140" width="170" height="80" rx="12" class="box"/><text x="125" y="177" text-anchor="middle" class="label">Consumer</text><text x="125" y="196" text-anchor="middle" class="sub">event_id=9001</text>
-          <path d="M310 130 V220 A90 12 0 0 0 490 220 V130" class="store"/><ellipse cx="400" cy="130" rx="90" ry="12" class="store"/><text x="400" y="185" text-anchor="middle" class="label">Leader</text><text x="400" y="203" text-anchor="middle" class="sub">input P8 / record 41</text>
-          <path d="M210 171 L300 171" class="wire"/><polygon points="310,171 300,176 300,166" class="head"/><text x="260" y="163" text-anchor="middle" class="tiny">Fetch 41</text><path d="M310 189 L220 189" class="wire reply"/><polygon points="210,189 220,184 220,194" class="head reply"/><text x="260" y="205" text-anchor="middle" class="tiny">record 41</text>
-          <path d="M310 295 V355 A90 12 0 0 0 490 355 V295" class="store"/><ellipse cx="400" cy="295" rx="90" ry="12" class="store"/><text x="400" y="335" text-anchor="middle" class="label">Business DB</text><text x="400" y="353" text-anchor="middle" class="sub">inbox + ledger</text>
-          <path d="M120 220 L120 304 Q120 312 128 312 L300 312" class="wire"/><polygon points="310,312 300,317 300,307" class="head"/><text x="215" y="304" text-anchor="middle" class="tiny">one local DB transaction</text><path d="M310 330 L148 330 Q140 330 140 322 L140 230" class="wire reply"/><polygon points="140,220 145,230 135,230" class="head reply"/><text x="215" y="346" text-anchor="middle" class="tiny">effect committed</text>
-          <rect x="660" y="285" width="230" height="70" rx="12" class="box"/><text x="775" y="317" text-anchor="middle" class="label">Kafka coordinators</text><text x="775" y="336" text-anchor="middle" class="sub">group + transaction roles</text>
-          <rect x="160" y="80" width="240" height="20" rx="10" class="badge"/><text x="280" y="94" text-anchor="middle" class="badge-text">replay 41: local no-op</text>
-          <g class="muted"><path d="M210 207 L252 207 Q260 207 260 215 L260 267 Q260 275 268 275 L622 275 Q630 275 630 283 L630 304 Q630 312 638 312 L650 312" class="wire fail"/><polygon points="660,312 650,317 650,307" class="head fail"/><path d="M660 330 L618 330 Q610 330 610 322 L610 265 Q610 257 602 257 L198 257 Q190 257 190 249 L190 230" class="wire fail"/><polygon points="190,220 195,230 185,230" class="head fail"/></g>
-          <g class="is-new">
-            <rect x="635" y="70" width="305" height="305" rx="18" class="boundary"/><text x="651" y="90" class="tiny">Kafka txn scope</text>
-            <path d="M710 130 V220 A90 12 0 0 0 890 220 V130" class="store"/><ellipse cx="800" cy="130" rx="90" ry="12" class="store"/><text x="800" y="185" text-anchor="middle" class="label">Output log</text><text x="800" y="203" text-anchor="middle" class="sub">Kafka records</text>
-            <path d="M120 140 L120 63 Q120 55 128 55 L792 55 Q800 55 800 63 L800 108" class="wire"/><polygon points="800,118 795,108 805,108" class="head"/><text x="550" y="47" text-anchor="middle" class="tiny">transactional output</text><path d="M890 209 L912 209 Q920 209 920 217 L920 371 Q920 379 912 379 L98 379 Q90 379 90 371 L90 230" class="wire reply"/><polygon points="90,220 95,230 85,230" class="head reply"/><text x="800" y="255" text-anchor="middle" class="tiny">Produce ack ≠ commit</text>
-            <path d="M210 207 L252 207 Q260 207 260 215 L260 267 Q260 275 268 275 L622 275 Q630 275 630 283 L630 304 Q630 312 638 312 L650 312" class="wire"/><polygon points="660,312 650,317 650,307" class="head"/><text x="500" y="291" class="tiny">stage + EndTxn</text><path d="M660 330 L618 330 Q610 330 610 322 L610 265 Q610 257 602 257 L198 257 Q190 257 190 249 L190 230" class="wire reply"/><polygon points="190,220 195,230 185,230" class="head reply"/><text x="430" y="249" text-anchor="middle" class="tiny">stage / txn result</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">Kafka coordinators 框汇总了两种职责：组协调器暂存位点，事务协调器处理 EndTxn。追加确认和位点暂存确认都不表示事务已经完成。输出与 next=42 共享事务结果，下游读取还受 LSO 限制；Business DB 始终在 Kafka 事务范围之外。</span><span class="lang-en">Kafka coordinators aggregates distinct roles: group stages offsets and transaction handles EndTxn. Produce and staging acks do not complete the transaction. Output and next 42 share its result; downstream read_committed still respects LSO. Business DB remains outside.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">Kafka 事务不包含外部业务库</span><span class="lang-en">The Kafka transaction excludes the business database</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 921 748" class="board" style="--drawing-width:921" role="img" aria-labelledby="d5s5t d5s5d">
+            <title id="d5s5t">Kafka 事务不包含外部业务库 / The Kafka transaction excludes the business database</title>
+            <desc id="d5s5d">处理器以事务生产者写输出、向组协调器暂存 next=42，再向事务协调器提交 EndTxn。前两次应答都不是事务结果；外部业务库不参加。 The processor writes transactional output, stages next=42 with the group coordinator, and commits via the transaction coordinator. The first two acknowledgements do not complete the transaction. The external database is not a participant.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d5s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d5s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">组协调器暂存 next=42；事务协调器处理 EndTxn。追加确认和暂存确认都不是事务结果。输出与位点共享事务结果，下游 read_committed 仍受 LSO 限制；外部业务库不在这个事务内。</span><span class="lang-en">The group coordinator stages next=42; the transaction coordinator handles EndTxn. An append ack or a staging ack is not transaction completion. Output and checkpoint share the outcome; read_committed still respects the LSO. The external database is not part of this transaction.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>本地账本使用同一数据库的事务，Kafka 位点在这个事务之外。</strong>第 2–4 帧先一起提交 inbox 去重记录与 ledger 账本更新，随后才把记录 41 的工作标为成功，并提交 next=42。如果数据库提交成功、位点提交却被拒绝，新成员重放 41 时会读取原结果，不再重复增加账本金额。唯一键采用稳定的 <code>(handler,event_id)</code>，不能随消费组改名而重置；同一个事件还必须校验决定业务效果的完整意图。</p><p>下例只给账户余额增加整数分，因此完整意图就是账户 account_id 与增量 delta_cents。数据库提供唯一约束、事务原子性与并发更新保证。如果 <code>ON CONFLICT DO NOTHING</code> 没有插入新记录，就在 READ COMMITTED 下通过下一条 SELECT 读取并发胜出者的记录。该事件行只能由这个事务写入，表结构见 <a href="../examples/ch20/schema.sql">schema.sql</a>。<a href="#ref-15">[15]</a></p></div><div class="lang-en"><p><strong>Use a same-database transaction for the ledger, outside Kafka checkpoints.</strong> Frames 2–4 commit inbox and ledger together, then complete work 41 and checkpoint 42. If the checkpoint is rejected, replay 41 returns the stored result without a second increment. Stable <code>(handler,event_id)</code> does not reset when a consumer group is renamed; validate the full effect intent.</p><p>This example increments integer cents; complete intent is account_id plus delta_cents. The database supplies uniqueness, transaction atomicity, and concurrent updates. After ON CONFLICT DO NOTHING inserts nothing, the next READ COMMITTED SELECT reads the winner. Only this transaction writes event rows; see <a href="../examples/ch20/schema.sql">schema.sql</a>. <a href="#ref-15">[15]</a></p></div></div><pre data-language="Pseudocode + PostgreSQL 18 SQL" data-kind="pseudocode" data-source="apply-event.pseudo"><code># PostgreSQL 18 READ COMMITTED; one authoritative database, bound parameters.
 # Input: trusted handler/event_id + COMPLETE effect intent (account_id, delta_cents).
@@ -741,95 +626,66 @@ restart   # outcome UNKNOWN; initTransactions resolves it
 
 <section>
 <h2><span class="lang-zh">6 · 故障转移：保住历史后，为什么还会拒绝新写入</span><span class="lang-en">6 · Failover: preserved history does not imply writable state</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s1t d6s1d">
-          <title id="d6s1t">The steady data plane</title>
-          <desc id="d6s1d">Producer sends Produce to Broker A Leader and receives ack from Broker A. Two replica brokers are the detail scope.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="160" y="190" width="750" height="185" rx="18" class="boundary"/><text x="760" y="210" class="tiny">DATA PLANE</text><text x="700" y="318" class="tiny">2 of RF3 shown</text>
-            <circle cx="44" cy="236" r="12" class="box"/><path d="M24 282 Q44 250 64 282" class="wire"/><text x="44" y="304" text-anchor="middle" class="label">Producer</text>
-            <rect x="180" y="235" width="180" height="70" rx="12" class="box"/><text x="270" y="267" text-anchor="middle" class="label">Broker A</text><text x="270" y="286" text-anchor="middle" class="sub">Leader / epoch 9</text>
-            <path d="M70 251 L170 251" class="wire"/><polygon points="180,251 170,256 170,246" class="head"/><path d="M180 269 L80 269" class="wire reply"/><polygon points="70,269 80,264 80,274" class="head reply"/>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">稳态数据直接发给分区 Leader</span><span class="lang-en">Steady-state data goes directly to the leader</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 438 372" class="board" style="--drawing-width:438" role="img" aria-labelledby="d6s1t d6s1d">
+            <title id="d6s1t">稳态数据直接发给分区 Leader / Steady-state data goes directly to the leader</title>
+            <desc id="d6s1d">生产者直接向 Broker A 的 Leader 发起 Produce 并收确认。控制器不经手业务字节；本组只展开 RF=3 中的两台 broker。 The producer sends directly to broker A, the partition leader, and receives its acknowledgement. Controllers are not on the byte path. The walkthrough expands two brokers of RF3.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d6s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d6s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先看正常状态下的数据请求与确认：生产者直连 broker。RF=3 的集群在这组图中只展开两台 broker；控制器不在业务数据路径上，写入也不需要先经过集中转发器。</span><span class="lang-en">Keep the steady data request and acknowledgement. Two of the RF3 brokers are expanded; controllers are outside this byte path and there is no central forwarding tier.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s2t d6s2d">
-          <title id="d6s2t">Metadata has a separate controller quorum</title>
-          <desc id="d6s2d">Broker A fetches metadata from KRaft quorum and gets metadata back. Producer still sends data directly to Broker A.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="160" y="190" width="750" height="185" rx="18" class="boundary"/><text x="760" y="210" class="tiny">DATA PLANE</text><text x="700" y="318" class="tiny">2 of RF3 shown</text>
-          <circle cx="44" cy="236" r="12" class="box"/><path d="M24 282 Q44 250 64 282" class="wire"/><text x="44" y="304" text-anchor="middle" class="label">Producer</text>
-          <rect x="180" y="235" width="180" height="70" rx="12" class="box"/><text x="270" y="267" text-anchor="middle" class="label">Broker A</text><text x="270" y="286" text-anchor="middle" class="sub">Leader / epoch 9</text>
-          <path d="M70 251 L170 251" class="wire"/><polygon points="180,251 170,256 170,246" class="head"/><path d="M180 269 L80 269" class="wire reply"/><polygon points="70,269 80,264 80,274" class="head reply"/>
-          <g class="is-new">
-            <rect x="160" y="18" width="750" height="155" rx="18" class="boundary"/><text x="176" y="38" class="tiny">CONTROL PLANE · dedicated controllers</text><rect x="360" y="60" width="410" height="90" rx="12" class="box"/><text x="565" y="102" text-anchor="middle" class="label">KRaft quorum</text><text x="565" y="121" text-anchor="middle" class="sub">3 controllers / 2 votes</text>
-            <path d="M270 235 L270 118 Q270 110 278 110 L350 110" class="wire"/><polygon points="360,110 350,115 350,105" class="head"/><text x="270" y="102" text-anchor="middle" class="tiny">metadata Fetch</text><path d="M360 128 L298 128 Q290 128 290 136 L290 225" class="wire reply"/><polygon points="290,235 285,225 295,225" class="head reply"/>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">控制器仲裁复制元数据，不复制业务日志</span><span class="lang-en">The controller quorum replicates metadata, not records</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 725 560" class="board" style="--drawing-width:725" role="img" aria-labelledby="d6s2t d6s2d">
+            <title id="d6s2t">控制器仲裁复制元数据，不复制业务日志 / The controller quorum replicates metadata, not records</title>
+            <desc id="d6s2d">Broker A 主动向 KRaft 仲裁拉取元数据。三台控制器需要两票；这个多数派和业务分区的 ISR 确认无关。 Broker A fetches metadata from the KRaft quorum. Two of three controller votes form a majority; they are not data-replica acknowledgements.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d6s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d6s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">接入独立的 KRaft 仲裁后，broker 向它拉取元数据并收到返回。三个控制器需要两票形成多数派，可承受一台失效。这是元数据的多数派规则，与分区数据的 acks=all 不同，不能理解成任取两个数据副本。</span><span class="lang-en">Add a dedicated KRaft quorum and broker metadata Fetch/reply. Three controllers need two votes and tolerate one loss; this metadata majority is not the partition acks-all policy.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s3t d6s3d">
-          <title id="d6s3t">Data replication remains broker to broker</title>
-          <desc id="d6s3d">Broker B Follower1 fetches from Broker A; Broker A returns records to B. KRaft serves metadata only.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="160" y="190" width="750" height="185" rx="18" class="boundary"/><text x="760" y="210" class="tiny">DATA PLANE</text><text x="700" y="318" class="tiny">2 of RF3 shown</text>
-          <circle cx="44" cy="236" r="12" class="box"/><path d="M24 282 Q44 250 64 282" class="wire"/><text x="44" y="304" text-anchor="middle" class="label">Producer</text>
-          <rect x="180" y="235" width="180" height="70" rx="12" class="box"/><text x="270" y="267" text-anchor="middle" class="label">Broker A</text><text x="270" y="286" text-anchor="middle" class="sub">Leader / epoch 9</text>
-          <path d="M70 251 L170 251" class="wire"/><polygon points="180,251 170,256 170,246" class="head"/><path d="M180 269 L80 269" class="wire reply"/><polygon points="70,269 80,264 80,274" class="head reply"/>
-          <rect x="160" y="18" width="750" height="155" rx="18" class="boundary"/><text x="176" y="38" class="tiny">CONTROL PLANE · dedicated controllers</text><rect x="360" y="60" width="410" height="90" rx="12" class="box"/><text x="565" y="102" text-anchor="middle" class="label">KRaft quorum</text><text x="565" y="121" text-anchor="middle" class="sub">3 controllers / 2 votes</text>
-          <path d="M270 235 L270 118 Q270 110 278 110 L350 110" class="wire"/><polygon points="360,110 350,115 350,105" class="head"/><text x="270" y="102" text-anchor="middle" class="tiny">metadata Fetch</text><path d="M360 128 L298 128 Q290 128 290 136 L290 225" class="wire reply"/><polygon points="290,235 285,225 295,225" class="head reply"/>
-          <g class="is-new">
-            <rect x="480" y="235" width="180" height="70" rx="12" class="box"/><text x="570" y="267" text-anchor="middle" class="label">Broker B</text><text x="570" y="286" text-anchor="middle" class="sub">Follower 1 / eligible</text>
-            <path d="M480 251 L370 251" class="wire"/><polygon points="360,251 370,246 370,256" class="head"/><text x="420" y="243" text-anchor="middle" class="tiny">replica Fetch</text><path d="M360 269 L470 269" class="wire reply"/><polygon points="480,269 470,274 470,264" class="head reply"/><text x="420" y="285" text-anchor="middle" class="tiny">records</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">Follower 1 向 Broker A 拉取日志，A 再把记录返回 B。控制器不参与业务日志的副本复制，因此集群数据写入量与控制器仲裁日志的容量需要分别估算。</span><span class="lang-en">Follower 1 fetches records from Broker A and A returns them to B. Controllers do not replicate business logs; data writes and the controller metadata log are separate budgets.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">谁拉业务副本，谁拉元数据？</span><span class="lang-en">Who fetches records, and who fetches metadata?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1227 222" class="board" style="--drawing-width:1227" role="img" aria-labelledby="d6s3t d6s3d">
+            <title id="d6s3t">谁拉业务副本，谁拉元数据？ / Who fetches records, and who fetches metadata?</title>
+            <desc id="d6s3d">生产者和 Follower B 的数据 RPC 都指向 Leader A；A 向 KRaft 发起的是元数据 Fetch。控制器不出现在业务日志复制路径上。 Both the producer and follower B address data RPCs to leader A. A fetches metadata from KRaft. Controllers do not participate in business-log replication.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d6s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d6s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">箭头指向请求接收方。Follower B 向 A 发起副本 Fetch，业务记录由 A 返回 B；Broker A 向控制器拉取的只是元数据。业务日志写入与控制器仲裁日志的容量要分开估算。</span><span class="lang-en">Arrows point to the request recipient. Follower B fetches from A, and A returns business records to B. Broker A fetches only metadata from the controllers. Size business-log writes separately from the controller metadata log.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s4t d6s4d">
-          <title id="d6s4t">Controller elects after broker loss</title>
-          <desc id="d6s4d">Broker A is lost and its data and metadata paths are muted. Producer observes a local timeout. Broker B fetches updated epoch10 metadata from KRaft quorum and is the new leader with ISR size1.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="160" y="190" width="750" height="185" rx="18" class="boundary"/><text x="760" y="210" class="tiny">DATA PLANE</text><text x="700" y="318" class="tiny">2 of RF3 shown</text>
-          <circle cx="44" cy="236" r="12" class="box"/><path d="M24 282 Q44 250 64 282" class="wire"/><text x="44" y="304" text-anchor="middle" class="label">Producer</text>
-          <g class="muted"><path d="M70 251 L170 251" class="wire"/><polygon points="180,251 170,256 170,246" class="head"/><path d="M180 269 L80 269" class="wire reply"/><polygon points="70,269 80,264 80,274" class="head reply"/></g>
-          <rect x="160" y="18" width="750" height="155" rx="18" class="boundary"/><text x="176" y="38" class="tiny">CONTROL PLANE · dedicated controllers</text><rect x="360" y="60" width="410" height="90" rx="12" class="box"/><text x="565" y="102" text-anchor="middle" class="label">KRaft quorum</text><text x="565" y="121" text-anchor="middle" class="sub">3 controllers / 2 votes</text>
-          <g class="muted"><path d="M270 235 L270 118 Q270 110 278 110 L350 110" class="wire"/><polygon points="360,110 350,115 350,105" class="head"/><text x="270" y="102" text-anchor="middle" class="tiny">metadata Fetch</text><path d="M360 128 L298 128 Q290 128 290 136 L290 225" class="wire reply"/><polygon points="290,235 285,225 295,225" class="head reply"/></g>
-          <g class="muted"><path d="M480 251 L370 251" class="wire"/><polygon points="360,251 370,246 370,256" class="head"/><text x="420" y="243" text-anchor="middle" class="tiny">replica Fetch</text><path d="M360 269 L470 269" class="wire reply"/><polygon points="480,269 470,274 470,264" class="head reply"/><text x="420" y="285" text-anchor="middle" class="tiny">records</text></g>
-          <rect x="480" y="235" width="180" height="70" rx="12" class="box"/><text x="570" y="267" text-anchor="middle" class="label">Broker B</text><text x="570" y="286" text-anchor="middle" class="sub">Leader / epoch 10</text>
-          <g class="is-new">
-            <rect x="180" y="235" width="180" height="70" rx="12" class="box bad"/><text x="270" y="267" text-anchor="middle" class="label">Broker A</text><text x="270" y="286" text-anchor="middle" class="sub">lost / no response</text>
-            <path d="M550 235 L550 160" class="wire"/><polygon points="550,150 555,160 545,160" class="head"/><path d="M570 150 L570 225" class="wire reply"/><polygon points="570,235 565,225 575,225" class="head reply"/><text x="655" y="219" text-anchor="middle" class="tiny">metadata / epoch 10</text><rect x="505" y="316" width="155" height="20" rx="10" class="badge"/><text x="582.5" y="330" text-anchor="middle" class="badge-text">new leader / ISR=1</text>
-            <rect x="700" y="245" width="190" height="20" rx="10" class="badge"/><text x="795" y="259" text-anchor="middle" class="badge-text">client timeout: unknown</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">A 无应答，控制器选 B 为新 Leader</span><span class="lang-en">A disappears; the quorum elects B</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 866 716" class="board" style="--drawing-width:866" role="img" aria-labelledby="d6s4t d6s4d">
+            <title id="d6s4t">A 无应答，控制器选 B 为新 Leader / A disappears; the quorum elects B</title>
+            <desc id="d6s4d">A 失联后，Producer 在本地超时，结果未知。多数派记录新 Leader B 及 epoch 10，B 拉取这次元数据更新；此时 ISR 只有 B。 After A disappears the producer times out locally with an unknown outcome. A live quorum records leader B at epoch 10; B fetches the update. Only B remains in the ISR.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d6s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d6s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">A 失联后，由 Producer 的本地计时器判定超时，故障节点并不会返回超时响应。仍可用的控制器多数派把 B 提升为新 Leader，并发布 epoch=10。已确认的记录仍在 B 上，但新的 ISR 只有一个副本。</span><span class="lang-en">A disappears and Producer times out locally; no dead node returns a timeout packet. The live quorum promotes B and publishes epoch 10. Acked records remain, but the new ISR has only one replica.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s5t d6s5d">
-          <title id="d6s5t">A promoted leader can still reject writes</title>
-          <desc id="d6s5d">Producer retries around lost Broker A to Broker B epoch10. Broker B explicitly returns NotEnoughReplicas because ISR size1 is below min2.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="160" y="190" width="750" height="185" rx="18" class="boundary"/><text x="760" y="210" class="tiny">DATA PLANE</text><text x="700" y="318" class="tiny">2 of RF3 shown</text>
-          <circle cx="44" cy="236" r="12" class="box"/><path d="M24 282 Q44 250 64 282" class="wire"/><text x="44" y="304" text-anchor="middle" class="label">Producer</text>
-          <g class="muted"><path d="M70 251 L170 251" class="wire"/><polygon points="180,251 170,256 170,246" class="head"/><path d="M180 269 L80 269" class="wire reply"/><polygon points="70,269 80,264 80,274" class="head reply"/></g>
-          <rect x="160" y="18" width="750" height="155" rx="18" class="boundary"/><text x="176" y="38" class="tiny">CONTROL PLANE · dedicated controllers</text><rect x="360" y="60" width="410" height="90" rx="12" class="box"/><text x="565" y="102" text-anchor="middle" class="label">KRaft quorum</text><text x="565" y="121" text-anchor="middle" class="sub">3 controllers / 2 votes</text>
-          <g class="muted"><path d="M270 235 L270 118 Q270 110 278 110 L350 110" class="wire"/><polygon points="360,110 350,115 350,105" class="head"/><text x="270" y="102" text-anchor="middle" class="tiny">metadata Fetch</text><path d="M360 128 L298 128 Q290 128 290 136 L290 225" class="wire reply"/><polygon points="290,235 285,225 295,225" class="head reply"/></g>
-          <g class="muted"><path d="M480 251 L370 251" class="wire"/><polygon points="360,251 370,246 370,256" class="head"/><text x="420" y="243" text-anchor="middle" class="tiny">replica Fetch</text><path d="M360 269 L470 269" class="wire reply"/><polygon points="480,269 470,274 470,264" class="head reply"/><text x="420" y="285" text-anchor="middle" class="tiny">records</text></g>
-          <path d="M550 235 L550 160" class="wire"/><polygon points="550,150 555,160 545,160" class="head"/><path d="M570 150 L570 225" class="wire reply"/><polygon points="570,235 565,225 575,225" class="head reply"/><text x="655" y="219" text-anchor="middle" class="tiny">metadata / epoch 10</text><rect x="505" y="316" width="155" height="20" rx="10" class="badge"/><text x="582.5" y="330" text-anchor="middle" class="badge-text">new leader / ISR=1</text>
-          <rect x="700" y="245" width="190" height="20" rx="10" class="badge"/><text x="795" y="259" text-anchor="middle" class="badge-text">client timeout: unknown</text>
-          <rect x="180" y="235" width="180" height="70" rx="12" class="box bad"/><text x="270" y="267" text-anchor="middle" class="label">Broker A</text><text x="270" y="286" text-anchor="middle" class="sub">lost / no response</text>
-          <rect x="480" y="235" width="180" height="70" rx="12" class="box"/><text x="570" y="267" text-anchor="middle" class="label">Broker B</text><text x="570" y="286" text-anchor="middle" class="sub">Leader / epoch 10</text>
-          <g class="is-new">
-            <path d="M70 251 L122 251 Q130 251 130 259 L130 313 Q130 321 138 321 L452 321 Q460 321 460 313 L460 256 Q460 251 465 251 L470 251" class="wire"/><polygon points="480,251 470,256 470,246" class="head"/><text x="300" y="337" text-anchor="middle" class="tiny">retry to epoch 10</text><path d="M480 269 L448 269 Q440 269 440 277 L440 339 Q440 347 432 347 L118 347 Q110 347 110 339 L110 277 Q110 269 102 269 L80 269" class="wire fail"/><polygon points="70,269 80,264 80,274" class="head fail"/><text x="300" y="363" text-anchor="middle" class="tiny">NotEnoughReplicas: 1 &lt; min=2</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">完整图中，客户端刷新元数据后改连 B，B 因为 ISR 数量 1&lt;2，明确返回 NotEnoughReplicas。历史记录得到保留，不代表新写入已经可以确认；应等待副本追上后恢复写入，不能为了提高可用率就悄悄调低 min。</span><span class="lang-en">The final picture separates durability from write availability. After metadata refresh Producer reaches B, which explicitly returns NotEnoughReplicas because 1<2. Restore a caught-up replica rather than silently lower min.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">旧记录安全，新写入仍可被拒绝</span><span class="lang-en">Preserved history does not guarantee new writes</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 485 569" class="board" style="--drawing-width:485" role="img" aria-labelledby="d6s5t d6s5d">
+            <title id="d6s5t">旧记录安全，新写入仍可被拒绝 / Preserved history does not guarantee new writes</title>
+            <desc id="d6s5d">生产者向存活 broker 刷新元数据后直连 B。B 虽保有记录 41，却因 ISR=1 低于 min=2 而明确拒绝这次 acks=all 写入。 The producer refreshes metadata from a live broker and reaches B. B retains committed 41 but explicitly rejects the new acks=all produce because the ISR has one replica and minISR is two.</desc>
+            <image class="paper" href="../assets/diagrams/ch20/d6s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch20/d6s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">完整图中，客户端刷新元数据后改连 B，B 因为 ISR 数量 1&lt;2，明确返回 NotEnoughReplicas。历史记录得到保留，不代表新写入已经可以确认；应等待副本追上后恢复写入，不能为了提高可用率就悄悄调低 min。</span><span class="lang-en">The final picture separates durability from write availability. After metadata refresh Producer reaches B, which explicitly returns NotEnoughReplicas because 1&lt;2. Restore a caught-up replica rather than silently lower min.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>三台专职 KRaft 控制器需要两票形成多数派，可承受一台失效；它们保存 broker 注册信息、分区与 Leader epoch，以及副本元数据。数据 Produce、消费者 Fetch 和副本 Fetch 仍直连 broker，元数据多数派不能代替 ISR。小环境可以采用 combined 合并部署；关键部署选择专职控制器，有助于隔离 broker 的重磁盘停顿，并分开维护故障域。<a href="#ref-9">[9]</a></p><p>A 失联后，客户端自己的计时器超时。仍可用的控制器多数派把保存了已确认记录 41 的 B 提升为新 Leader，客户端刷新元数据后改连 B。此时 ISR 只有 B，1&lt;min2，新发起的 acks=all 写入会被拒绝，HW 也不能继续推进。因此，要分别讨论已经保留的提交前缀与新写入的可用性。恢复写入应等待安全副本追上，不能让健康检查悄悄降低 min。</p><p>控制器失去多数派时，已经稳定的 Leader 可能暂时按现有元数据继续处理部分工作，但新选举、ISR 变更等会受阻，不能承诺无限继续。监控至少要分别观察低于最小 ISR 的分区（UnderMinIsr）、拒绝写入、复制与可读水位、每个分区的消费积压 lag、未结束事务，以及元数据提交。数据副本与控制器都要按故障域放置；三台机器不自动代表三个独立故障域。</p></div><div class="lang-en"><p>Three dedicated KRaft controllers need two votes and tolerate one loss. They store broker registration, partition/leader epochs, and replica metadata. Produce, consumer Fetch, and replica Fetch still target brokers; metadata majority is not ISR. Dedicated critical deployments isolate disk-heavy broker stalls and maintenance domains; combined mode suits smaller environments. <a href="#ref-9">[9]</a></p><p>A disappears and the client’s own timer expires. A live quorum promotes B, which holds acknowledged 41. After refreshing metadata, the client reaches B. ISR={B} is below min 2, so new acks-all writes are rejected and HW cannot advance. Preserved committed history and new write availability are distinct; restore a safe replica rather than silently lower min.</p><p>Without controller majority, stable leaders may continue some work using existing metadata, but elections and ISR changes can stall; continuation is not indefinite. Monitor UnderMinIsr, rejected writes, replication/readable boundaries, per-partition lag, open transactions, and metadata commits separately. Three brokers or controllers do not automatically create three independent failure domains.</p></div></div>
 </section>

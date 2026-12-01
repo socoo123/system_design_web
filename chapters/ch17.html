@@ -6,7 +6,25 @@
   <title>Ch17 · 设计 API 网关</title>
   <link rel="icon" href="../favicon.ico" sizes="48x48">
   <link rel="stylesheet" href="../assets/css/style.css">
-  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261120-3">
+  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261201">
+  <style>
+    #ch17 .gw-key { display: block; margin-top: .65em; color: rgb(var(--fg-muted)); font-size: .88em; }
+    #ch17 .gw-chart text { font: 600 21px var(--sans); fill: rgb(var(--fg-strong)); font-variant-numeric: tabular-nums; }
+    #ch17 .gw-chart .gw-small { font-size: 18px; }
+    #ch17 .gw-chart .gw-strong { font-size: 23px; }
+    #ch17 .gw-chart .gw-white { fill: #fff; }
+    #ch17 .gw-sand, #ch17 .gw-canary, #ch17 .gw-break { fill: #C9AD8152; stroke: #968371; stroke-width: 2; }
+    #ch17 .gw-canary { stroke-dasharray: 6 3; }
+    #ch17 .gw-break { stroke: #B55352; stroke-dasharray: 5 3; }
+    #ch17 .gw-service { fill: #A44722; stroke: #C07850; stroke-width: 2; }
+    #ch17 .gw-aux { fill: #9F9CB74D; stroke: #858396; stroke-width: 2; }
+    #ch17 .gw-line, #ch17 .gw-mark, #ch17 .gw-divider, #ch17 .gw-badline { fill: none; stroke: #70828D; stroke-width: 2; }
+    #ch17 .gw-divider { stroke: #968371; }
+    #ch17 .gw-mark { stroke: rgb(var(--fg-strong)); stroke-dasharray: 5 4; }
+    #ch17 .gw-badline { stroke: #B55352; stroke-dasharray: 5 3; }
+    #ch17 .gw-arrow { fill: #70828D; }
+    #ch17 .gw-arrow-bad { fill: #B55352; }
+  </style>
   <script src="../assets/js/boot.js"></script>
 </head>
 <body>
@@ -47,221 +65,150 @@
 <tr><td><span class="lang-zh">A15 · 审计日志</span> <span class="lang-en">A15 · access-log sizing</span></td><td><span class="lang-zh">示例每个请求产生 300 B 日志，峰值每秒 1 万次请求持续一小时</span> <span class="lang-en">Illustrative 300 B/log entry at 10,000 QPS for one hour</span></td><td><span class="lang-zh">日志为 3 MB/s、10.8 GB/小时；不能据此按全天峰值计算</span> <span class="lang-en">3 MB/s, 10.8 GB/hour; not an all-day volume</span></td></tr></tbody></table></details></section>
 
 <section><h2><span class="lang-zh">整体请求路径：网关只读取本地快照</span><span class="lang-en">The complete path: local snapshots in the data plane</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s1t d1s1d">
-          <title id="d1s1t">One entrance address</title>
-          <desc id="d1s1d">Client sends HTTPS to L4 LB and a transport reply returns to Client. L7 policy is added next.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">BUSINESS API · one region</text>
-            <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-            <rect x="160" y="180" width="110" height="80" rx="12" class="box alt"/><text x="215" y="217" text-anchor="middle" class="label">L4 LB</text><text x="215" y="236" text-anchor="middle" class="sub">healthy pool</text>
-            <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-            <path d="M160 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">先固定对外的入口地址。L4 LB 只负责把连接分配到健康实例，此时还没有识别 HTTPS 请求中的业务身份；共享策略需要由后面的七层（L7）处理层执行。</span> <span class="lang-en">Fix one entrance address. The L4 LB distributes healthy connections; it has not interpreted business identity. Shared policy needs an L7 layer.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">一个入口地址解决什么问题？</span><span class="lang-en">What does one ingress address provide?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 451 368" class="board" style="--drawing-width:451" role="img" aria-labelledby="d1s1t d1s1d">
+            <title id="d1s1t">一个入口地址解决什么问题？ / What does one ingress address provide?</title>
+            <desc id="d1s1d">客户端通过同一地址建立传输连接；L4 LB 按健康状况分发连接，不读取业务身份。 The client connects to a single address. The L4 load balancer selects healthy connections without interpreting API identity.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d1s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d1s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">先固定对外的入口地址。L4 LB 只负责把连接分配到健康实例，此时还没有识别 HTTPS 请求中的业务身份；共享策略需要由后面的七层（L7）处理层执行。<small class="gw-key">实线是请求，铜色虚线是返回。</small></span> <span class="lang-en">Fix one entrance address. The L4 LB distributes healthy connections; it has not interpreted business identity. Shared policy needs an L7 layer.<small class="gw-key">Solid arrows are requests; dashed copper arrows are replies.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s2t d1s2d">
-          <title id="d1s2t">A stateless L7 policy layer</title>
-          <desc id="d1s2d">Client sends HTTPS through L4 LB to Gateway. Replies return Gateway to L4 LB to Client. Gateway uses local policy.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">BUSINESS API · one region</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="160" y="180" width="110" height="80" rx="12" class="box alt"/><text x="215" y="217" text-anchor="middle" class="label">L4 LB</text><text x="215" y="236" text-anchor="middle" class="sub">healthy pool</text>
-          <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-          <path d="M160 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <g class="is-new">
-            <rect x="385" y="175" width="185" height="90" rx="12" class="box"/><text x="477.5" y="217" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="236" text-anchor="middle" class="sub">stateless · local policy</text>
-            <path d="M270 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="326" y="199" text-anchor="middle" class="tiny">any instance</text>
-            <path d="M385 229 L280 229" class="wire reply"/><polygon points="270,229 280,224 280,234" class="head reply"/><text x="326" y="247" text-anchor="middle" class="tiny">reply</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">加入 Gateway 后，响应仍经 L4 LB 返回。网关执行已经加载的路由和策略；每台可用 4,000 QPS 是 A3 的容量假设，需要通过压测验证。</span> <span class="lang-en">Add Gateway and preserve the return through L4 LB. It executes loaded routing and policy. The usable 4,000 QPS per instance is assumption A3, to be verified by load tests.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">七层策略在哪里执行？</span><span class="lang-en">Where does L7 policy run?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 616 556" class="board" style="--drawing-width:616" role="img" aria-labelledby="d1s2t d1s2d">
+            <title id="d1s2t">七层策略在哪里执行？ / Where does L7 policy run?</title>
+            <desc id="d1s2d">L4 把流量转交就绪的无状态网关。网关在本地使用已加载的策略，响应经 L4 返回客户端。 L4 forwards traffic to a ready gateway. The gateway uses loaded policy locally and the response returns through L4.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d1s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d1s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">加入 Gateway 后，响应仍经 L4 LB 返回。网关执行已经加载的路由和策略；每台可用 4,000 QPS 是 A3 的容量假设，需要通过压测验证。<small class="gw-key">实线是请求，铜色虚线是返回。</small></span> <span class="lang-en">Add Gateway and preserve the return through L4 LB. It executes loaded routing and policy. The usable 4,000 QPS per instance is assumption A3, to be verified by load tests.<small class="gw-key">Solid arrows are requests; dashed copper arrows are replies.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s3t d1s3d">
-          <title id="d1s3t">Domain decisions stay in Orders</title>
-          <desc id="d1s3d">Client to L4 LB to Gateway to Orders. Orders replies to Gateway, Gateway replies to L4 LB, and L4 LB replies to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">BUSINESS API · one region</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="160" y="180" width="110" height="80" rx="12" class="box alt"/><text x="215" y="217" text-anchor="middle" class="label">L4 LB</text><text x="215" y="236" text-anchor="middle" class="sub">healthy pool</text>
-          <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-          <path d="M160 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <rect x="385" y="175" width="185" height="90" rx="12" class="box"/><text x="477.5" y="217" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="236" text-anchor="middle" class="sub">stateless · local policy</text>
-          <path d="M270 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="326" y="199" text-anchor="middle" class="tiny">any instance</text>
-          <path d="M385 229 L280 229" class="wire reply"/><polygon points="270,229 280,224 280,234" class="head reply"/><text x="326" y="247" text-anchor="middle" class="tiny">reply</text>
-          <g class="is-new">
-            <rect x="770" y="175" width="150" height="90" rx="12" class="box ok"/><text x="845" y="217" text-anchor="middle" class="label">Orders</text><text x="845" y="236" text-anchor="middle" class="sub">domain rules</text>
-            <path d="M570 211 L760 211" class="wire"/><polygon points="770,211 760,216 760,206" class="head"/><text x="670" y="199" text-anchor="middle" class="tiny">route /orders</text>
-            <path d="M770 229 L580 229" class="wire reply"/><polygon points="570,229 580,224 580,234" class="head reply"/><text x="670" y="247" text-anchor="middle" class="tiny">200 / 201</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">接上 Orders 后，请求与响应的路径就完整了：业务确认由 Orders 经 Gateway、L4 LB 返回 Client。库存和订单权限仍由 Orders 判断，共用入口并不意味着所有业务都放进同一个事务。</span> <span class="lang-en">Close the Orders loop: its acknowledgement returns through Gateway and L4 LB to Client. Orders owns inventory and order permission; a shared entrance does not centralize transactions.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">谁决定订单是否成功？</span><span class="lang-en">Who decides the order result?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 818 744" class="board" style="--drawing-width:818" role="img" aria-labelledby="d1s3t d1s3d">
+            <title id="d1s3t">谁决定订单是否成功？ / Who decides the order result?</title>
+            <desc id="d1s3d">只有 Orders 处理领域规则；结果从 Orders 经网关、L4 逐跳返回客户端。 Orders handles domain rules. Its result returns to the client through Gateway and the L4 load balancer.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d1s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d1s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">接上 Orders 后，请求与响应的路径就完整了：业务确认由 Orders 经 Gateway、L4 LB 返回 Client。库存和订单权限仍由 Orders 判断，共用入口并不意味着所有业务都放进同一个事务。<small class="gw-key">实线是请求，铜色虚线是返回。</small></span> <span class="lang-en">Close the Orders loop: its acknowledgement returns through Gateway and L4 LB to Client. Orders owns inventory and order permission; a shared entrance does not centralize transactions.<small class="gw-key">Solid arrows are requests; dashed copper arrows are replies.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s4t d1s4d">
-          <title id="d1s4t">Four gateway instances survive one loss</title>
-          <desc id="d1s4d">The same request and return paths remain. Four equivalent Gateway instances provide 16,000 usable QPS; three provide 12,000 QPS.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">BUSINESS API · one region</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="160" y="180" width="110" height="80" rx="12" class="box alt"/><text x="215" y="217" text-anchor="middle" class="label">L4 LB</text><text x="215" y="236" text-anchor="middle" class="sub">healthy pool</text>
-          <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-          <path d="M160 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <rect x="385" y="175" width="185" height="90" rx="12" class="box"/><text x="477.5" y="217" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="236" text-anchor="middle" class="sub">stateless · local policy</text>
-          <path d="M270 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="326" y="199" text-anchor="middle" class="tiny">any instance</text>
-          <path d="M385 229 L280 229" class="wire reply"/><polygon points="270,229 280,224 280,234" class="head reply"/><text x="326" y="247" text-anchor="middle" class="tiny">reply</text>
-          <rect x="770" y="175" width="150" height="90" rx="12" class="box ok"/><text x="845" y="217" text-anchor="middle" class="label">Orders</text><text x="845" y="236" text-anchor="middle" class="sub">domain rules</text>
-          <path d="M570 211 L760 211" class="wire"/><polygon points="770,211 760,216 760,206" class="head"/><text x="670" y="199" text-anchor="middle" class="tiny">route /orders</text>
-          <path d="M770 229 L580 229" class="wire reply"/><polygon points="570,229 580,224 580,234" class="head reply"/><text x="670" y="247" text-anchor="middle" class="tiny">200 / 201</text>
-          <g class="is-new">
-            <text x="385" y="317" class="clock">N = ceil(10,000 / 4,000) + 1 = 4</text><text x="385" y="345" class="tiny">one down: 3 × 4,000 = 12,000 QPS</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">按峰值和容忍失去一台的要求计算：⌈10,000 ÷ 4,000⌉ + 1 = 4。少一台仍有 12,000 QPS 的可用能力；图中的一个 Gateway 方框代表四个相同的实例。</span> <span class="lang-en">Size for peak and one loss: ceil(10,000 / 4,000) + 1 = 4. Three surviving instances retain 12,000 QPS. One Gateway box represents all four equivalent instances.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">少一台后还能扛住峰值吗？</span><span class="lang-en">Can the pool handle peak after one loss?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 700 282" class="board gw-chart" style="--drawing-width:700" role="img" aria-labelledby="d1s4t d1s4d">
+            <title id="d1s4t">少一台后还能扛住峰值吗？ / Can the pool handle peak after one loss?</title>
+            <desc id="d1s4d">单台可用 4,000 QPS。四台共 16,000 QPS，失去一台剩 12,000，高于 10,000 QPS 的峰值。 Four gateways at 4,000 usable QPS each provide 16,000 QPS. Losing one leaves 12,000, above the 10,000-QPS peak.</desc>
+            <text x="26" y="37" class="gw-strong" text-anchor="start">可用请求量 / Usable requests per second</text>
+            <text x="30" y="98" class="gw-label" text-anchor="start">4 台 / 4 ready</text>
+            <text x="30" y="162" class="gw-label" text-anchor="start">3 台 / 3 ready</text>
+            <rect x="190" y="65" width="480" height="46" rx="6" class="gw-sand"/>
+            <rect x="190" y="129" width="360" height="46" rx="6" class="gw-sand"/>
+            <path d="M310 66 v44 M310 130 v44" class="gw-divider"/>
+            <path d="M430 66 v44 M430 130 v44" class="gw-divider"/>
+            <path d="M550 66 v44" class="gw-divider"/>
+            <text x="674" y="132" class="gw-small" text-anchor="end">16,000</text>
+            <text x="554" y="197" class="gw-small" text-anchor="end">12,000</text>
+            <path d="M490 56 v150" class="gw-mark"/>
+            <text x="490" y="233" class="gw-label" text-anchor="middle">峰值 / Peak: 10,000</text>
+            <text x="30" y="267" class="gw-small" text-anchor="start">1 台 / instance = 4,000 QPS     ·     N = ⌈10,000 / 4,000⌉ + 1 = 4</text>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">按峰值和容忍失去一台的要求计算：⌈10,000 ÷ 4,000⌉ + 1 = 4。每格是一台按 4,000 QPS 估算的网关；少一台仍有 12,000 QPS，超过虚线标出的峰值。</span> <span class="lang-en">Size for peak and one loss: ceil(10,000 / 4,000) + 1 = 4. Each segment is one gateway at 4,000 usable QPS. Three survivors still provide 12,000 QPS, above the dashed peak line.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s5t d1s5d">
-          <title id="d1s5t">Configuration stays outside the request path</title>
-          <desc id="d1s5d">Client to L4 LB to Gateway to Orders and the reverse reply. Control plane asynchronously pushes configuration to Gateway, which reports status to Control plane. Requests do not contact Control plane.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">BUSINESS API · one region</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="160" y="180" width="110" height="80" rx="12" class="box alt"/><text x="215" y="217" text-anchor="middle" class="label">L4 LB</text><text x="215" y="236" text-anchor="middle" class="sub">healthy pool</text>
-          <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-          <path d="M160 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <rect x="385" y="175" width="185" height="90" rx="12" class="box"/><text x="477.5" y="217" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="236" text-anchor="middle" class="sub">stateless · local policy</text>
-          <path d="M270 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="326" y="199" text-anchor="middle" class="tiny">any instance</text>
-          <path d="M385 229 L280 229" class="wire reply"/><polygon points="270,229 280,224 280,234" class="head reply"/><text x="326" y="247" text-anchor="middle" class="tiny">reply</text>
-          <rect x="770" y="175" width="150" height="90" rx="12" class="box ok"/><text x="845" y="217" text-anchor="middle" class="label">Orders</text><text x="845" y="236" text-anchor="middle" class="sub">domain rules</text>
-          <path d="M570 211 L760 211" class="wire"/><polygon points="770,211 760,216 760,206" class="head"/><text x="670" y="199" text-anchor="middle" class="tiny">route /orders</text>
-          <path d="M770 229 L580 229" class="wire reply"/><polygon points="570,229 580,224 580,234" class="head reply"/><text x="670" y="247" text-anchor="middle" class="tiny">200 / 201</text>
-          <text x="385" y="317" class="clock">N = ceil(10,000 / 4,000) + 1 = 4</text><text x="385" y="345" class="tiny">one down: 3 × 4,000 = 12,000 QPS</text>
-          <g class="is-new">
-            <rect x="385" y="55" width="185" height="65" rx="12" class="box alt"/><text x="477.5" y="84.5" text-anchor="middle" class="label">Control plane</text><text x="477.5" y="103.5" text-anchor="middle" class="sub">versioned config</text>
-            <path d="M440 120 L440 165" class="wire async"/><polygon points="440,175 435,165 445,165" class="head async"/><text x="428" y="149" text-anchor="end" class="tiny">push</text>
-            <path d="M520 175 L520 130" class="wire reply"/><polygon points="520,120 525,130 515,130" class="head reply"/><text x="532" y="149" class="tiny">status</text>
-            <rect x="630" y="66" width="210" height="20" rx="10" class="badge"/><text x="735" y="80" text-anchor="middle" class="badge-text">keep last good snapshot</text><text x="630" y="104" class="tiny">config outage does not stop /orders</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">配置沿另一条异步路径传递：Control plane 推送版本，Gateway 汇报状态，正常请求只读取本地快照。控制面暂时不可用时，已经运行的数据面可以继续服务，代价是新策略要延后生效。</span> <span class="lang-en">Configuration takes a separate asynchronous path. Control plane pushes a version and Gateway reports status. Requests use a local snapshot. A control-plane outage leaves the running data plane serving, while new policy waits.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">控制面掉线后，谁仍可服务？</span><span class="lang-en">What keeps serving if config distribution stops?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1401 191" class="board" style="--drawing-width:1401" role="img" aria-labelledby="d1s5t d1s5d">
+            <title id="d1s5t">控制面掉线后，谁仍可服务？ / What keeps serving if config distribution stops?</title>
+            <desc id="d1s5d">数据路径是客户端、L4、网关、Orders。控制面向网关推送配置，网关反向汇报状态；正常请求只读本地有效快照。 The data path runs from Client through L4 and Gateway to Orders. Config is pushed to Gateway; status travels back to the publisher. Requests use the last valid local snapshot.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d1s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d1s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">配置沿另一条异步路径传递：Control plane 推送版本，Gateway 汇报状态，正常请求只读取本地快照。控制面暂时不可用时，已经运行的数据面可以继续服务，代价是新策略要延后生效。<small class="gw-key">实线是业务请求，响应原路返回；双向虚线是独立的配置和状态通道。</small></span> <span class="lang-en">Configuration takes a separate asynchronous path. Control plane pushes a version and Gateway reports status. Requests use a local snapshot. A control-plane outage leaves the running data plane serving, while new policy waits.<small class="gw-key">Solid: data requests; replies retrace the path. Dashed pair: out-of-band config and status.</small></span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>图 D1 中的 Gateway 代表四个实例。这里的“无状态”是说，另一台实例可以依据同一份外部权威记录继续服务；连接、缓存和在途请求仍是本地状态。控制面发布路由、配额和密钥来源，数据面负责转发业务请求，两者的故障域分开。</p><p><strong>本地启用新配置时，原子替换的是一份不可变对象的引用。</strong>网关先检查未匹配时默认拒绝、路由是否有歧义、目标集群、配额和安全有效期，再切换引用。每个请求只读取一次引用，后续路由匹配、鉴权、额度判定和重试都沿用同一对象。旧对象要保留到在途请求结束。这个原子切换只发生在单个进程内，不是跨实例事务；新实例如果没有可用配置或密钥，就保持未就绪。</p><p>控制面暂时失联时，可以使用最后一份有效快照，但安全撤销也会因此延迟传播。安全策略一旦到期，就要拒绝请求，不能无限沿用。发布时先灰度，检查各实例实际应用的状态，再逐步推广。Envoy 1.36 xDS 的 ACK 表示单个资源有效且有应用意图，并不证明已经成功应用；NACK 也不等于所有资源都未采用。[7]</p><p>部署时先停止接收新流量，再排空在途的 HTTP/2 流。进程还活着，不能证明它已经具备处理业务请求的条件。</p></div><div class="lang-en"><p>Gateway in D1 represents four instances. Stateless means another can serve from the same external authority; connections, caches and in-flight work remain local. The control plane publishes routes, quota and key sources; the data plane forwards business traffic, with separate failure domains.</p><p><strong>Local activation publishes one immutable reference:</strong> validate default deny, route ambiguity, clusters, quota and security expiry, then atomically replace the reference. Each request reads it once and uses that object for matching, authentication, admission and retries. Retain old objects for in-flight work. This local atomicity is not a cross-instance transaction; new instances without usable policy/keys stay unready.</p><p>Last-good snapshots survive a control-plane outage at the cost of delayed revocation. Expired security policy rejects instead of remaining valid forever. Canary policy, inspect actually applied versions, then expand. In Envoy 1.36 xDS, ACK means isolated resource validity and intent, not successful application; NACK need not mean total rejection. [7] Drain traffic and existing HTTP/2 streams; process liveness is not readiness.</p></div></div></section>
 
 <section><h2><span class="lang-zh">认证上下文：先清理外部身份头，再验证和传递身份</span><span class="lang-en">Authentication context: strip, validate, then propagate</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s1t d2s1d">
-          <title id="d2s1t">Strip untrusted identity headers</title>
-          <desc id="d2s1d">Client sends a bearer access token through L4 LB to Gateway. Gateway strips untrusted identity headers. Replies return Gateway to L4 LB to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">AUTHENTICATION · identity crosses a trust boundary</text>
-            <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-            <rect x="160" y="180" width="110" height="90" rx="12" class="box alt"/><text x="215" y="222" text-anchor="middle" class="label">L4 LB</text><text x="215" y="241" text-anchor="middle" class="sub">transport</text>
-            <rect x="385" y="175" width="190" height="90" rx="12" class="box"/><text x="480" y="217" text-anchor="middle" class="label">Gateway</text><text x="480" y="236" text-anchor="middle" class="sub">strip · verify · scope</text>
-            <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-            <path d="M270 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="328" y="199" text-anchor="middle" class="tiny">access token</text>
-            <path d="M385 229 L280 229" class="wire reply"/><polygon points="270,229 280,224 280,234" class="head reply"/><text x="328" y="247" text-anchor="middle" class="tiny">200</text><path d="M160 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">网关先剥除客户端填写的身份头，再验证访问令牌（access token）。身份只能来自验证结果，不能由用户自己填写的 X-User-Id 决定；这一步在统一的外部信任边界完成。</span> <span class="lang-en">Strip client identity headers before processing the access token. Identity comes from validation, never from a client-supplied X-User-Id. Keep one external trust boundary.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">先剥除哪类请求头？</span><span class="lang-en">Which headers must be stripped first?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 711 515" class="board" style="--drawing-width:711" role="img" aria-labelledby="d2s1t d2s1d">
+            <title id="d2s1t">先剥除哪类请求头？ / Which headers must be stripped first?</title>
+            <desc id="d2s1d">携带访问令牌的请求经 L4 到网关；网关先删除不受信的身份头，再用可信验证结果确定身份。 The bearer request reaches Gateway through L4. Gateway strips untrusted identity headers; only a verified token can establish identity.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d2s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d2s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">网关先剥除客户端填写的身份头，再验证访问令牌（access token）。身份只能来自验证结果，不能由用户自己填写的 X-User-Id 决定；这一步在统一的外部信任边界完成。<small class="gw-key">实线止于入口处理；此处尚未调用 Orders。</small></span> <span class="lang-en">Strip client identity headers before processing the access token. Identity comes from validation, never from a client-supplied X-User-Id. Keep one external trust boundary.<small class="gw-key">Solid arrows stop at ingress processing; Orders has not been called.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s2t d2s2d">
-          <title id="d2s2t">Refresh trusted keys away from the hot path</title>
-          <desc id="d2s2d">The entry path remains. Gateway fetches trusted issuer keys from JWKS and JWKS returns keys to Gateway. This is bounded refresh, not a per-request call.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">AUTHENTICATION · identity crosses a trust boundary</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="160" y="180" width="110" height="90" rx="12" class="box alt"/><text x="215" y="222" text-anchor="middle" class="label">L4 LB</text><text x="215" y="241" text-anchor="middle" class="sub">transport</text>
-          <rect x="385" y="175" width="190" height="90" rx="12" class="box"/><text x="480" y="217" text-anchor="middle" class="label">Gateway</text><text x="480" y="236" text-anchor="middle" class="sub">strip · verify · scope</text>
-          <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-          <path d="M270 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="328" y="199" text-anchor="middle" class="tiny">access token</text>
-          <path d="M385 229 L280 229" class="wire reply"/><polygon points="270,229 280,224 280,234" class="head reply"/><text x="328" y="247" text-anchor="middle" class="tiny">200</text><path d="M160 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <g class="is-new">
-            <rect x="385" y="55" width="190" height="60" rx="12" class="box alt"/><text x="480" y="82" text-anchor="middle" class="label">JWKS</text><text x="480" y="101" text-anchor="middle" class="sub">trusted issuer keys</text>
-            <path d="M440 175 L440 125" class="wire"/><polygon points="440,115 445,125 435,125" class="head"/><text x="428" y="149" text-anchor="end" class="tiny">refresh</text>
-            <path d="M520 115 L520 165" class="wire reply"/><polygon points="520,175 515,165 525,165" class="head reply"/><text x="532" y="149" class="tiny">keys</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">网关只在受控刷新时访问 JWKS，使用已知密钥的请求在本地验签。四台各自每秒最多刷新一次，攻击者随机填写 kid，也不能把刷新放大到每秒 1 万次回源。</span> <span class="lang-en">Access JWKS only through bounded refresh. Known-key requests verify locally. At at most one refresh per second on each of four gateways, random kid values cannot create 10,000 origin requests/s.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">验签需要逐请求取密钥吗？</span><span class="lang-en">Does every verification fetch a key?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 431 368" class="board" style="--drawing-width:431" role="img" aria-labelledby="d2s2t d2s2d">
+            <title id="d2s2t">验签需要逐请求取密钥吗？ / Does every verification fetch a key?</title>
+            <desc id="d2s2d">已知密钥只在许可有效期内本地使用；网关合并并限速刷新，从固定的签发者 JWKS 来源取得密钥。 Known keys are used locally within their allowed lifetime. Gateway coalesces and rate-limits refreshes from the fixed issuer JWKS endpoint.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d2s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d2s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">网关只在受控刷新时访问 JWKS，使用已知密钥的请求在本地验签。四台各自每秒最多刷新一次，攻击者随机填写 kid，也不能把刷新放大到每秒 1 万次回源。<small class="gw-key">单独画刷新往返；不把 JWKS 串入每次请求。</small></span> <span class="lang-en">Access JWKS only through bounded refresh. Known-key requests verify locally. At at most one refresh per second on each of four gateways, random kid values cannot create 10,000 origin requests/s.<small class="gw-key">This exchange is a bounded refresh, not a hop on every request.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s3t d2s3d">
-          <title id="d2s3t">Validate token purpose as well as signature</title>
-          <desc id="d2s3d">Gateway locally validates allowed algorithm, issuer, audience, expiry and token type against cached keys. The reply returns via L4 LB.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">AUTHENTICATION · identity crosses a trust boundary</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="160" y="180" width="110" height="90" rx="12" class="box alt"/><text x="215" y="222" text-anchor="middle" class="label">L4 LB</text><text x="215" y="241" text-anchor="middle" class="sub">transport</text>
-          <rect x="385" y="175" width="190" height="90" rx="12" class="box"/><text x="480" y="217" text-anchor="middle" class="label">Gateway</text><text x="480" y="236" text-anchor="middle" class="sub">strip · verify · scope</text>
-          <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-          <path d="M270 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="328" y="199" text-anchor="middle" class="tiny">access token</text>
-          <path d="M385 229 L280 229" class="wire reply"/><polygon points="270,229 280,224 280,234" class="head reply"/><text x="328" y="247" text-anchor="middle" class="tiny">200</text><path d="M160 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <rect x="385" y="55" width="190" height="60" rx="12" class="box alt"/><text x="480" y="82" text-anchor="middle" class="label">JWKS</text><text x="480" y="101" text-anchor="middle" class="sub">trusted issuer keys</text>
-          <path d="M440 175 L440 125" class="wire"/><polygon points="440,115 445,125 435,125" class="head"/><text x="428" y="149" text-anchor="end" class="tiny">refresh</text>
-          <path d="M520 115 L520 165" class="wire reply"/><polygon points="520,175 515,165 525,165" class="head reply"/><text x="532" y="149" class="tiny">keys</text>
-          <g class="is-new">
-            <text x="385" y="326" class="clock">alg · iss · aud · exp · type</text><text x="385" y="352" class="tiny">access token only · no auth bypass</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">签名通过后还要检查什么？</span><span class="lang-en">What else must an access token satisfy?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 720 365" class="board gw-chart" style="--drawing-width:720" role="img" aria-labelledby="d2s3t d2s3d">
+            <title id="d2s3t">签名通过后还要检查什么？ / What else must an access token satisfy?</title>
+            <desc id="d2s3d">在网关本地，允许的算法和签名、签发者和受众、时间有效性及 API 令牌用途都要匹配。只有签名正确的 ID token 仍不能作为业务访问令牌。 Gateway checks allowed algorithm and signature, issuer and audience, time bounds and API-token purpose locally. An ID token with a valid signature is not an API access token.</desc>
+            <text x="28" y="38" class="gw-strong" text-anchor="start">网关的本地验签 / Local checks at Gateway</text>
+            <rect x="28" y="59" width="664" height="53" rx="6" class="gw-sand"/>
+            <text x="42" y="93" class="gw-label" text-anchor="start">1   算法和签名 / Allowed algorithm and valid signature</text>
+            <rect x="28" y="120" width="664" height="53" rx="6" class="gw-sand"/>
+            <text x="42" y="154" class="gw-label" text-anchor="start">2   签发者与受众 / Trusted issuer and route audience</text>
+            <rect x="28" y="181" width="664" height="53" rx="6" class="gw-sand"/>
+            <text x="42" y="215" class="gw-label" text-anchor="start">3   时间有效 / Within exp and nbf boundaries</text>
+            <rect x="28" y="242" width="664" height="53" rx="6" class="gw-sand"/>
+            <text x="42" y="276" class="gw-label" text-anchor="start">4   业务访问令牌 / API access-token type</text>
+            <text x="30" y="328" class="gw-small" text-anchor="start">RFC 9068:   at+jwt   |   application/at+jwt</text>
+            <text x="30" y="354" class="gw-small" text-anchor="start">ID token ≠ API access token</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">签名正确还不够，网关还要检查算法、签发者、受众、有效期和令牌类型。采用 RFC 9068 时，类型接受 at+jwt 或 application/at+jwt；OIDC ID token 不能直接替代业务 API 的访问令牌。[1][2]</span> <span class="lang-en">A valid signature is insufficient: validate algorithm, issuer, audience, expiry, and token type. Under RFC 9068, accept at+jwt or application/at+jwt. An OIDC ID token is not an interchangeable API credential. [1][2]</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s4t d2s4d">
-          <title id="d2s4t">Orders owns object authorization</title>
-          <desc id="d2s4d">A valid request goes Client to L4 LB to Gateway to Orders; Orders returns to Gateway to L4 LB to Client. Orders requires an authenticated peer and checks object permission.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">AUTHENTICATION · identity crosses a trust boundary</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="160" y="180" width="110" height="90" rx="12" class="box alt"/><text x="215" y="222" text-anchor="middle" class="label">L4 LB</text><text x="215" y="241" text-anchor="middle" class="sub">transport</text>
-          <rect x="385" y="175" width="190" height="90" rx="12" class="box"/><text x="480" y="217" text-anchor="middle" class="label">Gateway</text><text x="480" y="236" text-anchor="middle" class="sub">strip · verify · scope</text>
-          <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-          <path d="M270 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="328" y="199" text-anchor="middle" class="tiny">access token</text>
-          <path d="M385 229 L280 229" class="wire reply"/><polygon points="270,229 280,224 280,234" class="head reply"/><text x="328" y="247" text-anchor="middle" class="tiny">200</text><path d="M160 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <rect x="385" y="55" width="190" height="60" rx="12" class="box alt"/><text x="480" y="82" text-anchor="middle" class="label">JWKS</text><text x="480" y="101" text-anchor="middle" class="sub">trusted issuer keys</text>
-          <path d="M440 175 L440 125" class="wire"/><polygon points="440,115 445,125 435,125" class="head"/><text x="428" y="149" text-anchor="end" class="tiny">refresh</text>
-          <path d="M520 115 L520 165" class="wire reply"/><polygon points="520,175 515,165 525,165" class="head reply"/><text x="532" y="149" class="tiny">keys</text>
-          <text x="385" y="326" class="clock">alg · iss · aud · exp · type</text><text x="385" y="352" class="tiny">access token only · no auth bypass</text>
-          <g class="is-new">
-            <rect x="720" y="125" width="200" height="180" rx="18" class="boundary"/><text x="736" y="148" class="tiny">PRIVATE · mTLS peer</text>
-            <rect x="740" y="175" width="150" height="90" rx="12" class="box ok"/><text x="815" y="217" text-anchor="middle" class="label">Orders</text><text x="815" y="236" text-anchor="middle" class="sub">object permission</text>
-            <path d="M575 211 L730 211" class="wire"/><polygon points="740,211 730,216 730,206" class="head"/><text x="644" y="199" text-anchor="middle" class="tiny">verified context</text>
-            <path d="M740 229 L585 229" class="wire reply"/><polygon points="575,229 585,224 585,234" class="head reply"/><text x="640" y="247" text-anchor="middle" class="tiny">200 / 403</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">通过验证后，网关才向内部传递身份。Orders 仍须核实这笔订单属于谁；mTLS 对端认证和入口隔离共同防止客户端绕过 Gateway、自填身份头访问服务。</span> <span class="lang-en">Forward verified identity into the private network. Orders still checks who owns this particular order. mTLS and ingress isolation prevent bypassing Gateway with forged identity headers.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">谁授权访问这笔订单？</span><span class="lang-en">Who authorizes this specific order?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 818 744" class="board" style="--drawing-width:818" role="img" aria-labelledby="d2s4t d2s4d">
+            <title id="d2s4t">谁授权访问这笔订单？ / Who authorizes this specific order?</title>
+            <desc id="d2s4d">网关验证路由权限后，经认证的内部对端传递可信身份；Orders 验证对端和订单归属，允许或拒绝的结果逐跳返回。 After route authorization Gateway forwards verified identity over an authenticated internal hop. Orders checks its peer and object permission; its result returns hop by hop.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d2s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d2s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">通过验证后，网关才向内部传递身份。Orders 仍须核实这笔订单属于谁；mTLS 对端认证和入口隔离共同防止客户端绕过 Gateway、自填身份头访问服务。<small class="gw-key">实线是请求，铜色虚线是返回。</small></span> <span class="lang-en">Forward verified identity into the private network. Orders still checks who owns this particular order. mTLS and ingress isolation prevent bypassing Gateway with forged identity headers.<small class="gw-key">Solid arrows are requests; dashed copper arrows are replies.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s5t d2s5d">
-          <title id="d2s5t">Reject invalid credentials or scope before Orders</title>
-          <desc id="d2s5d">For an invalid token or insufficient route scope the Orders request and reply are muted. Failure returns Gateway to L4 LB to Client as 401 or 403 respectively. The JWKS refresh path remains available but does not permit bypass.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">AUTHENTICATION · identity crosses a trust boundary</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="160" y="180" width="110" height="90" rx="12" class="box alt"/><text x="215" y="222" text-anchor="middle" class="label">L4 LB</text><text x="215" y="241" text-anchor="middle" class="sub">transport</text>
-          <rect x="385" y="175" width="190" height="90" rx="12" class="box"/><text x="480" y="217" text-anchor="middle" class="label">Gateway</text><text x="480" y="236" text-anchor="middle" class="sub">strip · verify · scope</text>
-          <path d="M70 211 L150 211" class="wire"/><polygon points="160,211 150,216 150,206" class="head"/>
-          <path d="M270 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="328" y="199" text-anchor="middle" class="tiny">access token</text>
-          <rect x="385" y="55" width="190" height="60" rx="12" class="box alt"/><text x="480" y="82" text-anchor="middle" class="label">JWKS</text><text x="480" y="101" text-anchor="middle" class="sub">trusted issuer keys</text>
-          <path d="M440 175 L440 125" class="wire"/><polygon points="440,115 445,125 435,125" class="head"/><text x="428" y="149" text-anchor="end" class="tiny">refresh</text>
-          <path d="M520 115 L520 165" class="wire reply"/><polygon points="520,175 515,165 525,165" class="head reply"/><text x="532" y="149" class="tiny">keys</text>
-          <text x="385" y="326" class="clock">alg · iss · aud · exp · type</text><text x="385" y="352" class="tiny">access token only · no auth bypass</text>
-          <rect x="720" y="125" width="200" height="180" rx="18" class="boundary"/><text x="736" y="148" class="tiny">PRIVATE · mTLS peer</text>
-          <rect x="740" y="175" width="150" height="90" rx="12" class="box ok"/><text x="815" y="217" text-anchor="middle" class="label">Orders</text><text x="815" y="236" text-anchor="middle" class="sub">object permission</text>
-          <path d="M575 211 L730 211" class="wire muted"/><polygon points="740,211 730,216 730,206" class="head muted"/><text x="644" y="199" text-anchor="middle" class="tiny">verified context</text>
-          <path d="M740 229 L585 229" class="wire reply muted"/><polygon points="575,229 585,224 585,234" class="head reply muted"/><text x="640" y="247" text-anchor="middle" class="tiny">200 / 403</text>
-          <g class="is-new">
-            <rect x="610" y="62" width="245" height="20" rx="10" class="badge"/><text x="732.5" y="76" text-anchor="middle" class="badge-text">auth rejected: stop at Gateway</text>
-            <path d="M385 229 L280 229" class="wire fail"/><polygon points="270,229 280,224 280,234" class="head fail"/><text x="328" y="247" text-anchor="middle" class="tiny">401 / 403</text><path d="M160 229 L80 229" class="wire fail"/><polygon points="70,229 80,224 80,234" class="head fail"/>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">这一帧展示无效凭证请求：Gateway 生成拒绝响应，经 L4 LB 返回 Client，Orders 不会被调用。凭证无效返回 401；身份已验证、但路由权限不足时返回 403，不能把拒绝包装成 200。[3]</span> <span class="lang-en">This frame switches to an invalid-credential request. The red return starts at Gateway and passes L4 LB to Client; Orders is not called. Use 401 for invalid credentials and 403 for insufficient permission. [3]</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">什么情况下请求止于网关？</span><span class="lang-en">When does the request stop at Gateway?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 616 556" class="board" style="--drawing-width:616" role="img" aria-labelledby="d2s5t d2s5d">
+            <title id="d2s5t">什么情况下请求止于网关？ / When does the request stop at Gateway?</title>
+            <desc id="d2s5d">网关因凭证无效而生成 401，或因已认证但 scope 不足生成 403；拒绝经 L4 返回，两种情况都不调用 Orders。 Gateway generates 401 for invalid credentials or 403 for insufficient scope after authentication. Rejections return through L4; neither calls Orders.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d2s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d2s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">这一帧展示无效凭证请求：Gateway 生成拒绝响应，经 L4 LB 返回 Client，Orders 不会被调用。凭证无效返回 401；身份已验证、但路由权限不足时返回 403，不能把拒绝包装成 200。[3]<small class="gw-key">红色短虚线表示拒绝或失败。</small></span> <span class="lang-en">This frame switches to an invalid-credential request. The red return starts at Gateway and passes L4 LB to Client; Orders is not called. Use 401 for invalid credentials and 403 for insufficient permission. [3]<small class="gw-key">Short red dashes mark rejection or failure.</small></span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>先确定路由 route_id 和适用的 audience，再验证凭证。</strong>令牌中的 issuer 只能用于选择预先允许的验证配置，未经验证的声明不能授予权限。密钥只从固定、可信的 JWKS 来源获取，不能跟随令牌中的任意 jku/x5u 地址。[1] 验证内容包括算法、签名、issuer、audience、exp/nbf 和用途；采用 RFC 9068 时，typ 接受 <code>at+jwt</code> 或 <code>application/at+jwt</code>。ID token 不能因为同样采用 JWT 格式，就替代 API access token。[2]</p><p>验证得到用户身份 subject 后，还要依据该签发者获准的租户映射确定 tenant；重复或有歧义的凭证直接拒绝。无效凭证返回 401，并附 Bearer challenge；身份已验证但缺少所需 scope 时返回 403；验证依赖不可用时返回 503。Bearer 凭证通过 TLS 传输，日志中不记录原始凭证。[3]</p></div><div class="lang-en"><p><strong>Determine route_id and audience, then validate credentials.</strong> An issuer can only select preallowed verification policy; unverified claims grant no authority. Use fixed trusted JWKS locations, never arbitrary token jku/x5u URLs. [1] Validate algorithm, signature, issuer, audience, exp/nbf and purpose. Under RFC 9068 accept typ <code>at+jwt</code> or <code>application/at+jwt</code>. A JWT ID token is not an interchangeable API access token. [2]</p><p>Derive subject from validation and tenant from the issuer's allowed tenant mapping. Reject duplicate/ambiguous credentials. Invalid credentials return 401 with a Bearer challenge; insufficient scope returns 403; unavailable validation dependencies return 503. Protect bearer tokens with TLS and exclude raw credentials from logs. [3]</p></div></div><h3><span class="lang-zh">实现 1：为一次请求固定快照，建立受控身份上下文</span><span class="lang-en">Implementation 1: a pinned snapshot and controlled identity</span></h3><pre data-language="Pseudocode · request entry" data-kind="pseudocode" data-source="entry.pseudo"><code># Pseudocode: one HTTP request; adapters below are part of the contract.
 handle(raw, transport):
@@ -305,108 +252,77 @@ handle(raw, transport):
 <div class="bilingual"><div class="lang-zh"><p>这段<strong>伪代码</strong>用来说明入口契约，尚未实现 HTTP 解析、JWT 密码学和网络适配器。解析器必须用同一套规则处理 host、method 和 path，并拒绝有歧义的编码或非法分隔符，避免认证和代理转发因二次解码而指向不同资源。外部请求中的内部身份头、Forwarded/X-Forwarded-* 和 canary 头都要清理，<code>InternalContext</code> 只能由验证器产生。即使已经认证服务对端，也要限制它可以代表哪些用户，BFF 不能任意提升权限。</p><p><strong>代理链信息本身不能证明身份。</strong>RFC 7239 §8.1 指出，客户端也能修改 Forwarded。[10] 本例只信任受保护的 LB listener 提供的原始来源元数据，例如仅允许已登记 LB 使用的 PROXY 协议通道；公网传来的同名头全部忽略。如果 LB 没有保留可信的原始地址，就无法可靠取得客户端 IP，不能把 LB 地址当成用户身份来分配公平配额。Gateway→BFF→Orders 的每一跳都要认证对端、限制入口，Orders 还要检查对象归属。端到端验证令牌或签署上下文，是另一种可选的信任设计。</p><p>遇到未知 kid 时，网关合并刷新请求，并将每实例刷新频率限制为每秒最多一次，四台合计最多 4 次/秒。用于记录查无此密钥的负缓存也要限制容量和 TTL，不能让攻击者用任意 kid 把缓存填满。已知密钥只能在获准的有效期内使用。轮换时先发布新公钥，再签发新令牌；旧密钥要保留到旧令牌寿命与允许的时钟误差都已覆盖。依赖不可用时不能跳过验签。5 分钟令牌寿命、0.2 ms 验签耗时和刷新率都是教学假设，尚未测量真实身份提供方（IdP）。</p></div><div class="lang-en"><p>This is <strong>pseudocode</strong>: HTTP parsing, JWT cryptography and network adapters are not implemented. One parser policy normalizes host/method/path and rejects ambiguous encoding/separators, preventing authentication and forwarding from decoding different resources. Clear reserved identity, Forwarded/X-Forwarded-* and canary headers at the external boundary. Only the verifier creates <code>InternalContext</code>. Authenticated intermediaries must also be restricted in whose authority they may assert.</p><p><strong>A forwarding chain is not a credential.</strong> RFC 7239 §8.1 notes that clients can modify Forwarded. [10] This design trusts original-peer metadata only from a protected LB listener, such as a PROXY-protocol channel restricted to registered LBs; ignore public forwarding headers. Without trusted original-peer metadata, client IP is unavailable: LB IP is not a fair user identity. Authenticate and restrict every Gateway→BFF→Orders hop, then enforce object ownership in Orders. End-to-end token validation or signed context is an alternative trust design.</p><p>Coalesce unknown-kid refreshes and cap at one/s/instance, four/s across the pool. Bound negative-cache size and TTL against arbitrary attacker keys. Cached keys have a usability expiry. Publish new public keys before issuance and retain old ones through token life plus allowed skew; dependency failure never skips verification. Five-minute tokens, 0.2 ms and refresh rates are unmeasured teaching assumptions.</p></div></div></section>
 
 <section><h2><span class="lang-zh">限流三种结果：允许、拒绝和未知</span><span class="lang-en">Three admission outcomes: ALLOW, DENY, UNKNOWN</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s1t d3s1d">
-          <title id="d3s1t">A verified normalized quota key</title>
-          <desc id="d3s1d">Client to L4 LB to Gateway using a verified identity and normalized route key; replies return through L4 LB.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ADMISSION · one shared regional quota</text>
-            <circle cx="44" cy="206" r="12" class="box"/><path d="M24 252 Q44 220 64 252" class="wire"/><text x="44" y="274" text-anchor="middle" class="label">Client</text>
-            <rect x="155" y="190" width="110" height="85" rx="12" class="box alt"/><text x="210" y="229.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="248.5" text-anchor="middle" class="sub">any gateway</text>
-            <rect x="385" y="185" width="185" height="100" rx="12" class="box"/><text x="477.5" y="232" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="251" text-anchor="middle" class="sub">identity + route key</text>
-            <path d="M70 221 L145 221" class="wire"/><polygon points="155,221 145,226 145,216" class="head"/><path d="M265 221 L375 221" class="wire"/><polygon points="385,221 375,226 375,216" class="head"/><text x="324" y="209" text-anchor="middle" class="tiny">access token</text>
-            <path d="M385 239 L275 239" class="wire reply"/><polygon points="265,239 275,234 275,244" class="head reply"/><text x="324" y="257" text-anchor="middle" class="tiny">200</text><path d="M155 239 L80 239" class="wire reply"/><polygon points="70,239 80,234 80,244" class="head reply"/>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">两个订单 URL 为何共用一个桶？</span><span class="lang-en">Why do two order URLs share one bucket?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 730 268" class="board gw-chart" style="--drawing-width:730" role="img" aria-labelledby="d3s1t d3s1d">
+            <title id="d3s1t">两个订单 URL 为何共用一个桶？ / Why do two order URLs share one bucket?</title>
+            <desc id="d3s1d">同一已验证租户、用户对 GET /orders/1 与 /orders/2 的请求匹配同一规范化路由。配额键使用身份、方法和路由标识，不使用 URL 参数。 For the same verified tenant and subject, both GET paths map to one route. The quota key uses verified identity, method and route identity, not URL parameters.</desc>
+            <text x="26" y="37" class="gw-strong" text-anchor="start">同一已验证身份 / Same verified identity: tenant A · user 7</text>
+            <text x="33" y="85" class="gw-small" text-anchor="start">请求 / Request</text>
+            <text x="291" y="85" class="gw-small" text-anchor="start">方法和路由 / Route</text>
+            <text x="554" y="85" class="gw-small" text-anchor="start">身份桶 / Bucket</text>
+            <rect x="25" y="96" width="680" height="52" rx="6" class="gw-sand"/>
+            <rect x="25" y="158" width="680" height="52" rx="6" class="gw-sand"/>
+            <text x="36" y="129" class="gw-label" text-anchor="start">GET /orders/1</text>
+            <text x="36" y="191" class="gw-label" text-anchor="start">GET /orders/2</text>
+            <text x="292" y="129" class="gw-label" text-anchor="start">GET · order.read</text>
+            <text x="292" y="191" class="gw-label" text-anchor="start">GET · order.read</text>
+            <text x="553" y="129" class="gw-label" text-anchor="start">A · 7 · R</text>
+            <text x="553" y="191" class="gw-label" text-anchor="start">A · 7 · R</text>
+            <text x="30" y="246" class="gw-small" text-anchor="start">R = (GET, order.read)   ·   换订单编号不换桶 / Same bucket across IDs</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">限流键来自已验证的身份和规范化的 route_id。/orders/1 与 /orders/2 属于同一接口，共用一个桶，客户端更换路径参数也不能获得新配额。</span> <span class="lang-en">Build the quota key from verified identity and normalized route_id. /orders/1 and /orders/2 share one API bucket; changing a path parameter does not create new quota.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s2t d3s2d">
-          <title id="d3s2t">A single atomic regional bucket</title>
-          <desc id="d3s2d">Gateway requests a token from Redis. Redis replies allow or deny to Gateway; the request return remains through L4 LB.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ADMISSION · one shared regional quota</text>
-          <circle cx="44" cy="206" r="12" class="box"/><path d="M24 252 Q44 220 64 252" class="wire"/><text x="44" y="274" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="190" width="110" height="85" rx="12" class="box alt"/><text x="210" y="229.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="248.5" text-anchor="middle" class="sub">any gateway</text>
-          <rect x="385" y="185" width="185" height="100" rx="12" class="box"/><text x="477.5" y="232" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="251" text-anchor="middle" class="sub">identity + route key</text>
-          <path d="M70 221 L145 221" class="wire"/><polygon points="155,221 145,226 145,216" class="head"/><path d="M265 221 L375 221" class="wire"/><polygon points="385,221 375,226 375,216" class="head"/><text x="324" y="209" text-anchor="middle" class="tiny">access token</text>
-          <path d="M385 239 L275 239" class="wire reply"/><polygon points="265,239 275,234 275,244" class="head reply"/><text x="324" y="257" text-anchor="middle" class="tiny">200</text><path d="M155 239 L80 239" class="wire reply"/><polygon points="70,239 80,234 80,244" class="head reply"/>
-          <g class="is-new">
-            <path d="M405 65 V120 A75 12 0 0 0 555 120 V65" class="store"/><ellipse cx="480" cy="65" rx="75" ry="12" class="store"/><text x="480" y="102.5" text-anchor="middle" class="label">Redis</text><text x="480" y="120.5" text-anchor="middle" class="sub">atomic bucket</text>
-            <path d="M440 185 L440 140.2" class="wire"/><polygon points="440,130.2 445,140.2 435,140.2" class="head"/><text x="428" y="158" text-anchor="end" class="tiny">take</text>
-            <path d="M520 130.2 L520 175" class="wire reply"/><polygon points="520,185 515,175 525,175" class="head reply"/><text x="532" y="158" class="tiny">allow / deny</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">Redis 在一次原子操作中完成补充、检查和扣除令牌。四台 Gateway 共用同一个桶；如果每台都独立给同一用户每秒 20 份额度，总配额就会错误地放大到每秒 80 份。[4]</span> <span class="lang-en">Refill, inspect, and debit tokens in one atomic Redis operation. All four gateways share one bucket; independent 20/s buckets would accidentally grant the same user 80/s. [4]</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">四台网关如何共用一份配额？</span><span class="lang-en">How do four gateways share one quota?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 414 386" class="board" style="--drawing-width:414" role="img" aria-labelledby="d3s2t d3s2d">
+            <title id="d3s2t">四台网关如何共用一份配额？ / How do four gateways share one quota?</title>
+            <desc id="d3s2d">任一网关向同一地域 Redis 身份桶请求一次原子判定；Redis 补充、检查并按需扣减后，只向该网关返回允许或拒绝。 Any gateway asks the shared regional Redis bucket once. Redis atomically refills, checks and debits as appropriate before returning allow or deny to that gateway.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d3s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d3s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">Redis 在一次原子操作中完成补充、检查和扣除令牌。四台 Gateway 共用同一个桶；如果每台都独立给同一用户每秒 20 份额度，总配额就会错误地放大到每秒 80 份。[4]<small class="gw-key">蓝色 Redis 保存本地域配额状态，并非业务记录库。</small></span> <span class="lang-en">Refill, inspect, and debit tokens in one atomic Redis operation. All four gateways share one bucket; independent 20/s buckets would accidentally grant the same user 80/s. [4]<small class="gw-key">Blue Redis owns the regional quota state, not the business records.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s3t d3s3d">
-          <title id="d3s3t">Only admitted requests reach Orders</title>
-          <desc id="d3s3d">After Redis allow, Gateway calls Orders and Orders replies to Gateway, then L4 LB, then Client. The shared quota is 20 tokens/s with burst 40.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ADMISSION · one shared regional quota</text>
-          <circle cx="44" cy="206" r="12" class="box"/><path d="M24 252 Q44 220 64 252" class="wire"/><text x="44" y="274" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="190" width="110" height="85" rx="12" class="box alt"/><text x="210" y="229.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="248.5" text-anchor="middle" class="sub">any gateway</text>
-          <rect x="385" y="185" width="185" height="100" rx="12" class="box"/><text x="477.5" y="232" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="251" text-anchor="middle" class="sub">identity + route key</text>
-          <path d="M70 221 L145 221" class="wire"/><polygon points="155,221 145,226 145,216" class="head"/><path d="M265 221 L375 221" class="wire"/><polygon points="385,221 375,226 375,216" class="head"/><text x="324" y="209" text-anchor="middle" class="tiny">access token</text>
-          <path d="M385 239 L275 239" class="wire reply"/><polygon points="265,239 275,234 275,244" class="head reply"/><text x="324" y="257" text-anchor="middle" class="tiny">200</text><path d="M155 239 L80 239" class="wire reply"/><polygon points="70,239 80,234 80,244" class="head reply"/>
-          <path d="M405 65 V120 A75 12 0 0 0 555 120 V65" class="store"/><ellipse cx="480" cy="65" rx="75" ry="12" class="store"/><text x="480" y="102.5" text-anchor="middle" class="label">Redis</text><text x="480" y="120.5" text-anchor="middle" class="sub">atomic bucket</text>
-          <path d="M440 185 L440 140.2" class="wire"/><polygon points="440,130.2 445,140.2 435,140.2" class="head"/><text x="428" y="158" text-anchor="end" class="tiny">take</text>
-          <path d="M520 130.2 L520 175" class="wire reply"/><polygon points="520,185 515,175 525,175" class="head reply"/><text x="532" y="158" class="tiny">allow / deny</text>
-          <g class="is-new">
-            <rect x="770" y="185" width="150" height="100" rx="12" class="box ok"/><text x="845" y="232" text-anchor="middle" class="label">Orders</text><text x="845" y="251" text-anchor="middle" class="sub">admitted traffic</text>
-            <path d="M570 221 L760 221" class="wire"/><polygon points="770,221 760,226 760,216" class="head"/><text x="670" y="209" text-anchor="middle" class="tiny">allow only</text><path d="M770 239 L580 239" class="wire reply"/><polygon points="570,239 580,234 580,244" class="head reply"/><text x="670" y="257" text-anchor="middle" class="tiny">200 / 201</text>
-            <text x="385" y="323" class="clock">tenant + subject + route_id · 20/s, burst 40</text><text x="385" y="349" class="tiny">one decision per original; no full local quota</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">只有判定允许（ALLOW）后，网关才调用 Orders。A7 的每秒 20 份令牌、容量 40 约束的是单个身份，整个服务的流量仍须单独限制。100 万个活跃桶只是容量假设，不是 Redis 的实测上限。</span> <span class="lang-en">Only allow reaches Orders. A7 limits one identity to 20/s with burst 40. Total service capacity needs a separate cap. One million active buckets is a sizing assumption, not a measured Redis limit.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">ALLOW 之后谁调用 Orders？</span><span class="lang-en">Who calls Orders after ALLOW?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1020 932" class="board" style="--drawing-width:1020" role="img" aria-labelledby="d3s3t d3s3d">
+            <title id="d3s3t">ALLOW 之后谁调用 Orders？ / Who calls Orders after ALLOW?</title>
+            <desc id="d3s3d">Redis 先确认允许，网关随后转发到 Orders；Redis 不代理业务请求。订单响应经网关和 L4 逐跳返回。 Redis returns ALLOW before Gateway calls Orders; Redis never forwards the request. The order result returns through Gateway and L4.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d3s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d3s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">只有判定允许（ALLOW）后，网关才调用 Orders。A7 的每秒 20 份令牌、容量 40 约束的是单个身份，整个服务的流量仍须单独限制。100 万个活跃桶只是容量假设，不是 Redis 的实测上限。<small class="gw-key">实线是请求，铜色虚线是返回。</small></span> <span class="lang-en">Only allow reaches Orders. A7 limits one identity to 20/s with burst 40. Total service capacity needs a separate cap. One million active buckets is a sizing assumption, not a measured Redis limit.<small class="gw-key">Solid arrows are requests; dashed copper arrows are replies.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s4t d3s4d">
-          <title id="d3s4t">Quota exhaustion returns 429</title>
-          <desc id="d3s4d">For a quota-exhausted request Redis returns deny to Gateway. The muted Orders path is not used. Gateway returns 429 via L4 LB to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ADMISSION · one shared regional quota</text>
-          <circle cx="44" cy="206" r="12" class="box"/><path d="M24 252 Q44 220 64 252" class="wire"/><text x="44" y="274" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="190" width="110" height="85" rx="12" class="box alt"/><text x="210" y="229.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="248.5" text-anchor="middle" class="sub">any gateway</text>
-          <rect x="385" y="185" width="185" height="100" rx="12" class="box"/><text x="477.5" y="232" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="251" text-anchor="middle" class="sub">identity + route key</text>
-          <path d="M70 221 L145 221" class="wire"/><polygon points="155,221 145,226 145,216" class="head"/><path d="M265 221 L375 221" class="wire"/><polygon points="385,221 375,226 375,216" class="head"/><text x="324" y="209" text-anchor="middle" class="tiny">access token</text>
-          <path d="M405 65 V120 A75 12 0 0 0 555 120 V65" class="store"/><ellipse cx="480" cy="65" rx="75" ry="12" class="store"/><text x="480" y="102.5" text-anchor="middle" class="label">Redis</text><text x="480" y="120.5" text-anchor="middle" class="sub">atomic bucket</text>
-          <path d="M440 185 L440 140.2" class="wire"/><polygon points="440,130.2 445,140.2 435,140.2" class="head"/><text x="428" y="158" text-anchor="end" class="tiny">take</text>
-          <path d="M520 130.2 L520 175" class="wire reply"/><polygon points="520,185 515,175 525,175" class="head reply"/><text x="532" y="158" class="tiny">deny</text>
-          <rect x="770" y="185" width="150" height="100" rx="12" class="box ok"/><text x="845" y="232" text-anchor="middle" class="label">Orders</text><text x="845" y="251" text-anchor="middle" class="sub">admitted traffic</text>
-          <path d="M570 221 L760 221" class="wire muted"/><polygon points="770,221 760,226 760,216" class="head muted"/><text x="670" y="209" text-anchor="middle" class="tiny">allow only</text><path d="M770 239 L580 239" class="wire reply muted"/><polygon points="570,239 580,234 580,244" class="head reply muted"/><text x="670" y="257" text-anchor="middle" class="tiny">200 / 201</text>
-          <text x="385" y="323" class="clock">tenant + subject + route_id · 20/s, burst 40</text><text x="385" y="349" class="tiny">one decision per original; no full local quota</text>
-          <g class="is-new">
-            <path d="M385 239 L275 239" class="wire fail"/><polygon points="265,239 275,234 275,244" class="head fail"/><text x="324" y="257" text-anchor="middle" class="tiny">429</text><path d="M155 239 L80 239" class="wire fail"/><polygon points="70,239 80,234 80,244" class="head fail"/>
-            <rect x="665" y="72" width="255" height="20" rx="10" class="badge"/><text x="792.5" y="86" text-anchor="middle" class="badge-text">deny: 429 + Retry-After</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">这一帧展示额度耗尽：Redis 返回拒绝（DENY），Gateway 经 L4 LB 返回 429，不再调用淡色的业务路径。Retry-After 只是等待提示，不保证下次请求一定成功；429 也不表示系统已经宕机。[5]</span> <span class="lang-en">Switch to an exhausted bucket: Redis returns deny, Gateway returns 429 through L4 LB, and the business route is muted. Retry-After suggests a wait; it does not guarantee the next request succeeds. [5]</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">429 来自谁？</span><span class="lang-en">Who generates the 429?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 818 744" class="board" style="--drawing-width:818" role="img" aria-labelledby="d3s4t d3s4d">
+            <title id="d3s4t">429 来自谁？ / Who generates the 429?</title>
+            <desc id="d3s4d">Redis 确认额度耗尽，向网关返回 DENY；网关生成 429，经 L4 返回客户端，Orders 不被调用。 Redis returns a definite DENY. Gateway generates 429 and sends it back through L4. No request reaches Orders.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d3s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d3s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">Redis 明确返回拒绝（DENY），Gateway 才经 L4 LB 返回 429；请求没有进入 Orders。Retry-After 只是等待提示，不保证下次请求一定成功；429 也不表示系统已经宕机。[5]<small class="gw-key">实线是请求，铜色虚线是返回，红色短虚线是失败。</small></span> <span class="lang-en">Redis returns a definite DENY. Gateway returns 429 through L4 LB without calling Orders. Retry-After suggests a wait; it does not guarantee the next request will succeed. A 429 does not mean the system is down. [5]<small class="gw-key">Solid: request. Copper dashes: reply. Short red dashes: failure.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s5t d3s5d">
-          <title id="d3s5t">Redis outage has a bounded separate contract</title>
-          <desc id="d3s5d">Gateway locally times out its Redis request; the Redis response is muted because no decision arrived. For risky writes the Orders path is muted and Gateway returns 503 through L4 LB to Client. A separate safe-read policy can admit at most 400/s across a fixed four-instance pool.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ADMISSION · one shared regional quota</text>
-          <circle cx="44" cy="206" r="12" class="box"/><path d="M24 252 Q44 220 64 252" class="wire"/><text x="44" y="274" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="190" width="110" height="85" rx="12" class="box alt"/><text x="210" y="229.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="248.5" text-anchor="middle" class="sub">any gateway</text>
-          <rect x="385" y="185" width="185" height="100" rx="12" class="box"/><text x="477.5" y="232" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="251" text-anchor="middle" class="sub">identity + route key</text>
-          <path d="M70 221 L145 221" class="wire"/><polygon points="155,221 145,226 145,216" class="head"/><path d="M265 221 L375 221" class="wire"/><polygon points="385,221 375,226 375,216" class="head"/><text x="324" y="209" text-anchor="middle" class="tiny">access token</text>
-          <path d="M405 65 V120 A75 12 0 0 0 555 120 V65" class="store"/><ellipse cx="480" cy="65" rx="75" ry="12" class="store"/><text x="480" y="102.5" text-anchor="middle" class="label">Redis</text><text x="480" y="120.5" text-anchor="middle" class="sub">atomic bucket</text>
-          <path d="M440 185 L440 140.2" class="wire"/><polygon points="440,130.2 445,140.2 435,140.2" class="head"/><text x="428" y="158" text-anchor="end" class="tiny">take</text>
-          <path d="M520 130.2 L520 175" class="wire reply muted"/><polygon points="520,185 515,175 525,175" class="head reply muted"/><text x="532" y="158" class="tiny">no decision</text>
-          <rect x="770" y="185" width="150" height="100" rx="12" class="box ok"/><text x="845" y="232" text-anchor="middle" class="label">Orders</text><text x="845" y="251" text-anchor="middle" class="sub">admitted traffic</text>
-          <path d="M570 221 L760 221" class="wire muted"/><polygon points="770,221 760,226 760,216" class="head muted"/><text x="670" y="209" text-anchor="middle" class="tiny">allow only</text><path d="M770 239 L580 239" class="wire reply muted"/><polygon points="570,239 580,234 580,244" class="head reply muted"/><text x="670" y="257" text-anchor="middle" class="tiny">200 / 201</text>
-          <g class="is-new">
-            <path d="M385 239 L275 239" class="wire fail"/><polygon points="265,239 275,234 275,244" class="head fail"/><text x="324" y="257" text-anchor="middle" class="tiny">503</text><path d="M155 239 L80 239" class="wire fail"/><polygon points="70,239 80,234 80,244" class="head fail"/>
-            <rect x="630" y="72" width="285" height="20" rx="10" class="badge"/><text x="772.5" y="86" text-anchor="middle" class="badge-text">Redis timeout: risky writes 503</text><text x="385" y="323" class="clock">safe reads only: 4 × 100/s = 400/s cap</text><text x="385" y="349" class="tiny">4 fixed owners; no reset; per-user quota unknown</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">Redis 超时只能得到未知（UNKNOWN），不能据此认定配额已用完。高风险写返回 503；策略允许降级的安全只读接口，可以尝试每台每秒 100 次的本地总预算。固定四台时，持续速率最多每秒 400 次，但此时不再保证精确的用户配额。</span> <span class="lang-en">A Redis timeout is not proof that quota is exhausted. Risky writes return 503. Approved safe reads may use a local aggregate budget of 100/s per instance, at most 400/s with a fixed four-instance pool, losing precise per-user quota.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">限流依赖超时为何不返回 429？</span><span class="lang-en">Why is a quota timeout not 429?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 821 765" class="board" style="--drawing-width:821" role="img" aria-labelledby="d3s5t d3s5d">
+            <title id="d3s5t">限流依赖超时为何不返回 429？ / Why is a quota timeout not 429?</title>
+            <desc id="d3s5d">Redis 没有及时回复。网关在本地达到 5 ms 等待上限时将判定标为未知，高风险写不进入 Orders，网关经 L4 返回 503。获准的安全读另用有上界的紧急预算。 Redis has not replied at the local 5 ms wait limit. Gateway treats the outcome as unknown and returns 503 through L4 for risky writes without calling Orders. Eligible safe reads have a separate bounded emergency budget.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d3s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d3s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">Redis 超时只能得到未知（UNKNOWN），不能据此认定配额已用完。高风险写返回 503；策略允许降级的安全只读接口，可以尝试每台每秒 100 次的本地总预算。固定四台时，持续速率最多每秒 400 次，但此时不再保证精确的用户配额。<small class="gw-key">Redis 没有返回箭头；红色短虚线是网关本地超时和拒绝。</small></span> <span class="lang-en">A Redis timeout is not proof that quota is exhausted. Risky writes return 503. Approved safe reads may use a local aggregate budget of 100/s per instance, at most 400/s with a fixed four-instance pool, losing precise per-user quota.<small class="gw-key">No arrow returns from Redis. Short red dashes mark the local timeout and rejection.</small></span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>限流键采用已验证 <code>(tenant,subject,method+route_id)</code> 的无歧义元组编码，不能直接拼接字符串，也不能让任意 URL 参数无限创建新桶。A7 的桶容量为 40、每秒补充 20 份令牌，因此可以先突发 40 次，随后持续速率趋近每秒 20 次；四台各自发放完整额度，就会放大成每秒 80 次、突发 160 次。共享 Redis 用单键短脚本，原子完成补充、判断、扣除和设置闲置 TTL。脚本执行期间会阻塞其他工作，集群中的多键操作还要求键共址。[4] 具体 Lua 与时间、TTL 条件见 <a href="ch04.html">Ch04</a>。</p><p>正常每秒判定 1 万次、每次耗时 2 ms，约有 20 次判定同时在途。100 万个活跃桶×100 B=100 MB，保存两份为 200 MB；这只是键和值的容量下限，分配器、复制、索引和恢复开销另计。用户公平配额不能替代服务总容量保护：10 万人各自每秒发出 20 次请求，合计仍达 200 万 QPS，因此还要限制总速率、活动请求和限流客户端的在途数量。</p></div><div class="lang-en"><p>Use unambiguous tuple encoding of validated <code>(tenant,subject,method+route_id)</code>, not raw string concatenation or arbitrary URL parameters. Capacity 40 with 20/s refill admits a burst of 40 then approaches 20/s. Four full local quotas would grant 80/s and burst 160. One short Redis script atomically refills, checks, debits and updates idle TTL; scripts block other work, and multi-key cluster operations need colocation. [4] See <a href="ch04.html">Ch04</a> for Lua and clock/TTL conditions.</p><p>10,000 decisions/s at 2 ms imply about 20 in flight. One million buckets×100 B gives 100 MB/copy or 200 MB for two, only a key/value floor excluding allocation, replication, indexes and recovery. User fairness does not protect total capacity: 100,000 users at 20/s still produce two million QPS. Cap aggregate rate, active work and quota-client concurrency too.</p></div></div><h3><span class="lang-zh">实现 2：限流判定未知时，按明确策略选择降级</span><span class="lang-en">Implementation 2: explicit fallback on an unknown decision</span></h3><pre data-language="Pseudocode · one admission" data-kind="pseudocode" data-source="admission.pseudo"><code># Pseudocode: one decision/request; UNKNOWN is not quota exhaustion.
 admit_once(ctx, route, remaining):
@@ -444,333 +360,260 @@ admit_once(ctx, route, remaining):
 <div class="bilingual"><div class="lang-zh"><p><strong>只有明确拒绝（DENY）才返回 429。</strong>本章附上的 Retry-After 是等待提示，不会为下次请求预留令牌；RFC 6585 §4 允许使用此头，但不指定计数算法。[5] 超时得到 UNKNOWN 时，Redis 可能已经扣额，只是回包丢失，因此不自动重扣，也不退款，迟到结果也不能改变本次请求已选的路径或触发转发。支付、短信和登录返回 503；只有策略明确允许的公开安全读取，才尝试使用紧急总桶，紧急额度耗尽时仍返回 503。</p><p><strong>每秒 400 次的持续速率依赖部署约束。</strong>四个不重叠的所有者各持一个容量 100、每秒补充 100 份令牌的本地桶。新建或重启的桶从空桶开始，Redis 失败或恢复都不能将它重置。部署控制器要等旧所有者停止发放额度，才能移交份额；降级期间不扩池，也不能让滚动部署中的新旧所有者重叠发放。无法确认所有权时，禁用降级。在任意 Δ 秒内，全池合计最多放行 400Δ+400 次，但失去精确的用户公平性。反复重启赠送满桶，或同时保留八个所有者，都会破坏这个上界。预分配租约或全部拒绝，是另外两种选择。</p><p>紧急桶只在进程内保护流量，不是分布式账本。Redis 异步复制切换也可能丢失已扣额度，要求严格扣费或不能超卖的库存操作不能依赖它保证正确性。[11] 全球配额需要权威协调，或保守分配地域份额；本章只讨论单地域的流量保护。</p></div><div class="lang-en"><p><strong>Only DENY returns 429.</strong> Our Retry-After is a hint, not a reserved token; RFC 6585 §4 permits it without mandating a counting algorithm. [5] UNKNOWN may mean debit succeeded but the reply was lost. Do not automatically retry or refund, and never let a late result trigger another forward. Payments, SMS and login return 503. Only explicitly approved public safe reads try the emergency aggregate bucket; exhaustion still returns 503.</p><p><strong>400/s depends on deployment ownership.</strong> Four nonoverlapping owners each get capacity 100 and refill 100/s. New/restarted buckets start empty and never reset on Redis failure/recovery. The deployment controller transfers a share only after its old owner stops admission; no scale-out or overlapping rollout during fallback. Uncertain ownership disables fallback. Any Δ-second interval admits at most 400Δ+400, without precise user fairness. Repeated full-bucket restarts or eight simultaneous owners break the bound. Preallocated leases or total rejection are alternatives.</p><p>This local emergency cap is not a distributed ledger. Async Redis failover can lose debits; strict billing/inventory cannot rely on it. [11] Global quota requires authority or conservative regional shares. This chapter covers regional load protection.</p></div></div></section>
 
 <section><h2><span class="lang-zh">BFF：在限制聚合规模的前提下减少端侧往返</span><span class="lang-en">BFF: bounded aggregation for fewer round trips</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s1t d4s1d">
-          <title id="d4s1t">A BFF must be earned by a client constraint</title>
-          <desc id="d4s1d">Client to L4 LB to Gateway and the reverse reply. A BFF has not yet been justified.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="285" y="18" width="659" height="364" rx="18" class="boundary"/><text x="301" y="40" class="tiny">OPTIONAL BFF · one bounded page aggregation</text>
-            <circle cx="44" cy="186" r="12" class="box"/><path d="M24 232 Q44 200 64 232" class="wire"/><text x="44" y="254" text-anchor="middle" class="label">Client</text>
-            <rect x="140" y="170" width="105" height="85" rx="12" class="box alt"/><text x="192.5" y="209.5" text-anchor="middle" class="label">L4 LB</text><text x="192.5" y="228.5" text-anchor="middle" class="sub">transport</text>
-            <rect x="320" y="165" width="145" height="90" rx="12" class="box"/><text x="392.5" y="207" text-anchor="middle" class="label">Gateway</text><text x="392.5" y="226" text-anchor="middle" class="sub">shared policy</text>
-            <path d="M70 201 L130 201" class="wire"/><polygon points="140,201 130,206 130,196" class="head"/><text x="105" y="189" text-anchor="middle" class="tiny">page</text><path d="M245 201 L310 201" class="wire"/><polygon points="320,201 310,206 310,196" class="head"/>
-            <path d="M320 219 L255 219" class="wire reply"/><polygon points="245,219 255,214 255,224" class="head reply"/><path d="M140 219 L80 219" class="wire reply"/><polygon points="70,219 80,214 80,224" class="head reply"/><text x="105" y="237" text-anchor="middle" class="tiny">200</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">先保留统一入口，由 Gateway 执行共享策略。只有页面数据形状或弱网下的多次往返带来了具体约束，才有必要在网关后面增加 BFF。</span> <span class="lang-en">Start with the unified entrance. No client difference has yet forced a BFF. Gateway owns shared policy; add the next hop only when page shape and weak-network round trips impose a concrete constraint.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">一个页面是否一定需要 BFF？</span><span class="lang-en">Does every page need a BFF?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 973 122" class="board" style="--drawing-width:973" role="img" aria-labelledby="d4s1t d4s1d">
+            <title id="d4s1t">一个页面是否一定需要 BFF？ / Does every page need a BFF?</title>
+            <desc id="d4s1d">四层入口把请求转发到统一网关；它先执行所有客户端共享的入口策略。没有特定页面形状或往返约束时，不引入 BFF。 L4 sends traffic to the unified gateway for shared ingress policy. A BFF is not part of this baseline unless a concrete page shape or round-trip constraint justifies one.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d4s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d4s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">先保留统一入口，由 Gateway 执行共享策略。只有页面数据形状或弱网下的多次往返带来了具体约束，才有必要在网关后面增加 BFF。<small class="gw-key">实线仅画入口依赖；没有额外的聚合跳。</small></span> <span class="lang-en">Start with the unified entrance. No client difference has yet forced a BFF. Gateway owns shared policy; add the next hop only when page shape and weak-network round trips impose a concrete constraint.<small class="gw-key">Solid arrows trace ingress dependencies; there is no extra aggregation hop.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s2t d4s2d">
-          <title id="d4s2t">Put the BFF behind shared policy</title>
-          <desc id="d4s2d">Client to L4 LB to Gateway to Mobile BFF. The page reply returns Mobile BFF to Gateway to L4 LB to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="285" y="18" width="659" height="364" rx="18" class="boundary"/><text x="301" y="40" class="tiny">OPTIONAL BFF · one bounded page aggregation</text>
-          <circle cx="44" cy="186" r="12" class="box"/><path d="M24 232 Q44 200 64 232" class="wire"/><text x="44" y="254" text-anchor="middle" class="label">Client</text>
-          <rect x="140" y="170" width="105" height="85" rx="12" class="box alt"/><text x="192.5" y="209.5" text-anchor="middle" class="label">L4 LB</text><text x="192.5" y="228.5" text-anchor="middle" class="sub">transport</text>
-          <rect x="320" y="165" width="145" height="90" rx="12" class="box"/><text x="392.5" y="207" text-anchor="middle" class="label">Gateway</text><text x="392.5" y="226" text-anchor="middle" class="sub">shared policy</text>
-          <path d="M70 201 L130 201" class="wire"/><polygon points="140,201 130,206 130,196" class="head"/><text x="105" y="189" text-anchor="middle" class="tiny">page</text><path d="M245 201 L310 201" class="wire"/><polygon points="320,201 310,206 310,196" class="head"/>
-          <path d="M320 219 L255 219" class="wire reply"/><polygon points="245,219 255,214 255,224" class="head reply"/><path d="M140 219 L80 219" class="wire reply"/><polygon points="70,219 80,214 80,224" class="head reply"/><text x="105" y="237" text-anchor="middle" class="tiny">200</text>
-          <g class="is-new">
-            <rect x="570" y="160" width="150" height="110" rx="12" class="box"/><text x="645" y="212" text-anchor="middle" class="label">Mobile BFF</text><text x="645" y="231" text-anchor="middle" class="sub">page shape</text>
-            <path d="M465 201 L560 201" class="wire"/><polygon points="570,201 560,206 560,196" class="head"/><text x="517" y="189" text-anchor="middle" class="tiny">trusted user</text><path d="M570 219 L475 219" class="wire reply"/><polygon points="465,219 475,214 475,224" class="head reply"/><text x="517" y="237" text-anchor="middle" class="tiny">page JSON</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">Mobile BFF 放在 Gateway 后面，身份验证和入口配额仍由 Gateway 处理。BFF 负责页面聚合，客户端不能靠自填请求头绕过共同策略。</span> <span class="lang-en">Mobile BFF sits behind Gateway, which still handles identity and ingress quotas. BFF changes who owns page aggregation, and does not bypass shared policy through client headers.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">BFF 应该放在哪一侧？</span><span class="lang-en">On which side of Gateway does a BFF belong?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 818 744" class="board" style="--drawing-width:818" role="img" aria-labelledby="d4s2t d4s2d">
+            <title id="d4s2t">BFF 应该放在哪一侧？ / On which side of Gateway does a BFF belong?</title>
+            <desc id="d4s2d">网关先执行认证和准入，再将可信身份交给 Mobile BFF；BFF 生成页面 JSON，结果经网关和 L4 返回。 Gateway applies identity and admission first, then passes verified context to Mobile BFF. Page JSON returns via Gateway and L4.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d4s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d4s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">Mobile BFF 放在 Gateway 后面，身份验证和入口配额仍由 Gateway 处理。BFF 负责页面聚合，客户端不能靠自填请求头绕过共同策略。<small class="gw-key">实线是请求，铜色虚线是返回。</small></span> <span class="lang-en">Mobile BFF sits behind Gateway, which still handles identity and ingress quotas. BFF changes who owns page aggregation, and does not bypass shared policy through client headers.<small class="gw-key">Solid arrows are requests; dashed copper arrows are replies.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s3t d4s3d">
-          <title id="d4s3t">A required Orders branch</title>
-          <desc id="d4s3d">Mobile BFF calls Orders. Orders replies to Mobile BFF, which replies through Gateway and L4 LB to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="285" y="18" width="659" height="364" rx="18" class="boundary"/><text x="301" y="40" class="tiny">OPTIONAL BFF · one bounded page aggregation</text>
-          <circle cx="44" cy="186" r="12" class="box"/><path d="M24 232 Q44 200 64 232" class="wire"/><text x="44" y="254" text-anchor="middle" class="label">Client</text>
-          <rect x="140" y="170" width="105" height="85" rx="12" class="box alt"/><text x="192.5" y="209.5" text-anchor="middle" class="label">L4 LB</text><text x="192.5" y="228.5" text-anchor="middle" class="sub">transport</text>
-          <rect x="320" y="165" width="145" height="90" rx="12" class="box"/><text x="392.5" y="207" text-anchor="middle" class="label">Gateway</text><text x="392.5" y="226" text-anchor="middle" class="sub">shared policy</text>
-          <path d="M70 201 L130 201" class="wire"/><polygon points="140,201 130,206 130,196" class="head"/><text x="105" y="189" text-anchor="middle" class="tiny">page</text><path d="M245 201 L310 201" class="wire"/><polygon points="320,201 310,206 310,196" class="head"/>
-          <path d="M320 219 L255 219" class="wire reply"/><polygon points="245,219 255,214 255,224" class="head reply"/><path d="M140 219 L80 219" class="wire reply"/><polygon points="70,219 80,214 80,224" class="head reply"/><text x="105" y="237" text-anchor="middle" class="tiny">200</text>
-          <rect x="570" y="160" width="150" height="110" rx="12" class="box"/><text x="645" y="212" text-anchor="middle" class="label">Mobile BFF</text><text x="645" y="231" text-anchor="middle" class="sub">page shape</text>
-          <path d="M465 201 L560 201" class="wire"/><polygon points="570,201 560,206 560,196" class="head"/><text x="517" y="189" text-anchor="middle" class="tiny">trusted user</text><path d="M570 219 L475 219" class="wire reply"/><polygon points="465,219 475,214 475,224" class="head reply"/><text x="517" y="237" text-anchor="middle" class="tiny">page JSON</text>
-          <g class="is-new">
-            <rect x="800" y="50" width="130" height="70" rx="12" class="box ok"/><text x="865" y="82" text-anchor="middle" class="label">Orders</text><text x="865" y="101" text-anchor="middle" class="sub">80 ms</text>
-            <path d="M720 176 L732 176 Q740 176 740 168 L740 88 Q740 80 748 80 L790 80" class="wire"/><polygon points="800,80 790,85 790,75" class="head"/><text x="773" y="68" text-anchor="middle" class="tiny">get</text><path d="M800 100 L768 100 Q760 100 760 108 L760 186 Q760 194 752 194 L730 194" class="wire reply"/><polygon points="720,194 730,189 730,199" class="head reply"/><text x="780" y="116" text-anchor="middle" class="tiny">rows</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">先接通订单卡片：Orders 把结果交给 Mobile BFF，再经 Gateway、L4 LB 返回 Client。BFF 整理页面所需字段，库存事务仍由 Orders 自己完成。</span> <span class="lang-en">Close the order-card loop: Orders to Mobile BFF to Gateway to L4 LB to Client. The BFF shapes page fields; Orders still owns inventory transactions.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">订单卡片由谁组装？</span><span class="lang-en">Who assembles the order card?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1020 932" class="board" style="--drawing-width:1020" role="img" aria-labelledby="d4s3t d4s3d">
+            <title id="d4s3t">订单卡片由谁组装？ / Who assembles the order card?</title>
+            <desc id="d4s3d">Mobile BFF 从必需的 Orders 分支读取订单行，再整理成页面；库存事务仍归 Orders。页面沿着 Gateway、L4 和客户端的反向链路返回。 Mobile BFF reads rows from required Orders and builds the page; inventory transactions remain in Orders. Page data returns through Gateway and L4 to the client.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d4s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d4s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">先接通订单卡片：Orders 把结果交给 Mobile BFF，再经 Gateway、L4 LB 返回 Client。BFF 整理页面所需字段，库存事务仍由 Orders 自己完成。<small class="gw-key">实线是请求，铜色虚线是返回。</small></span> <span class="lang-en">Close the order-card loop: Orders to Mobile BFF to Gateway to L4 LB to Client. The BFF shapes page fields; Orders still owns inventory transactions.<small class="gw-key">Solid arrows are requests; dashed copper arrows are replies.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s4t d4s4d">
-          <title id="d4s4t">Three bounded parallel reads</title>
-          <desc id="d4s4d">Mobile BFF sends independent parallel reads to Orders, Profile and Comments. Each service replies to Mobile BFF; page JSON returns via Gateway and L4 LB to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="285" y="18" width="659" height="364" rx="18" class="boundary"/><text x="301" y="40" class="tiny">OPTIONAL BFF · one bounded page aggregation</text>
-          <circle cx="44" cy="186" r="12" class="box"/><path d="M24 232 Q44 200 64 232" class="wire"/><text x="44" y="254" text-anchor="middle" class="label">Client</text>
-          <rect x="140" y="170" width="105" height="85" rx="12" class="box alt"/><text x="192.5" y="209.5" text-anchor="middle" class="label">L4 LB</text><text x="192.5" y="228.5" text-anchor="middle" class="sub">transport</text>
-          <rect x="320" y="165" width="145" height="90" rx="12" class="box"/><text x="392.5" y="207" text-anchor="middle" class="label">Gateway</text><text x="392.5" y="226" text-anchor="middle" class="sub">shared policy</text>
-          <path d="M70 201 L130 201" class="wire"/><polygon points="140,201 130,206 130,196" class="head"/><text x="105" y="189" text-anchor="middle" class="tiny">page</text><path d="M245 201 L310 201" class="wire"/><polygon points="320,201 310,206 310,196" class="head"/>
-          <path d="M320 219 L255 219" class="wire reply"/><polygon points="245,219 255,214 255,224" class="head reply"/><path d="M140 219 L80 219" class="wire reply"/><polygon points="70,219 80,214 80,224" class="head reply"/><text x="105" y="237" text-anchor="middle" class="tiny">200</text>
-          <rect x="570" y="160" width="150" height="110" rx="12" class="box"/><text x="645" y="212" text-anchor="middle" class="label">Mobile BFF</text><text x="645" y="231" text-anchor="middle" class="sub">page shape</text>
-          <path d="M465 201 L560 201" class="wire"/><polygon points="570,201 560,206 560,196" class="head"/><text x="517" y="189" text-anchor="middle" class="tiny">trusted user</text><path d="M570 219 L475 219" class="wire reply"/><polygon points="465,219 475,214 475,224" class="head reply"/><text x="517" y="237" text-anchor="middle" class="tiny">page JSON</text>
-          <rect x="800" y="50" width="130" height="70" rx="12" class="box ok"/><text x="865" y="82" text-anchor="middle" class="label">Orders</text><text x="865" y="101" text-anchor="middle" class="sub">80 ms</text>
-          <path d="M720 176 L732 176 Q740 176 740 168 L740 88 Q740 80 748 80 L790 80" class="wire"/><polygon points="800,80 790,85 790,75" class="head"/><text x="773" y="68" text-anchor="middle" class="tiny">get</text><path d="M800 100 L768 100 Q760 100 760 108 L760 186 Q760 194 752 194 L730 194" class="wire reply"/><polygon points="720,194 730,189 730,199" class="head reply"/><text x="780" y="116" text-anchor="middle" class="tiny">rows</text>
-          <g class="is-new">
-            <rect x="800" y="180" width="130" height="70" rx="12" class="box ok"/><text x="865" y="212" text-anchor="middle" class="label">Profile</text><text x="865" y="231" text-anchor="middle" class="sub">40 ms</text>
-            <path d="M720 211 L790 211" class="wire"/><polygon points="800,211 790,216 790,206" class="head"/><text x="780" y="199" text-anchor="middle" class="tiny">get</text><path d="M800 229 L730 229" class="wire reply"/><polygon points="720,229 730,224 730,234" class="head reply"/><text x="780" y="247" text-anchor="middle" class="tiny">rows</text>
-            <rect x="800" y="280" width="130" height="60" rx="12" class="box ok"/><text x="865" y="307" text-anchor="middle" class="label">Comments</text><text x="865" y="326" text-anchor="middle" class="sub">120 ms</text>
-            <path d="M720 246 L752 246 Q760 246 760 254 L760 294 Q760 302 768 302 L790 302" class="wire"/><polygon points="800,302 790,307 790,297" class="head"/><path d="M800 320 L748 320 Q740 320 740 312 L740 265 Q740 260 735 260 L730 260" class="wire reply"/><polygon points="720,260 730,255 730,265" class="head reply"/><text x="720" y="365" class="tiny">independent comments return</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">三个并行读取怎样决定等待时间？</span><span class="lang-en">What sets the wait for three parallel reads?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 722 318" class="board gw-chart" style="--drawing-width:722" role="img" aria-labelledby="d4s4t d4s4d">
+            <title id="d4s4t">三个并行读取怎样决定等待时间？ / What sets the wait for three parallel reads?</title>
+            <desc id="d4s4d">BFF 同时发起三个独立分支，分别在 40、80、120 ms 收到 Profile、Orders、Comments 的结果，之后组装 20 ms。示例共 140 ms；改为串行则为 260 ms。 BFF starts three independent reads together. Profile, Orders and Comments return at 40, 80 and 120 ms, then assembly takes 20 ms. This example totals 140 ms instead of 260 ms serially.</desc>
+            <text x="28" y="38" class="gw-strong" text-anchor="start">BFF 同时发起读取 / BFF starts all three reads</text>
+            <text x="27" y="92" class="gw-label" text-anchor="start">订单 / Orders</text>
+            <rect x="236" y="67" width="248" height="34" rx="3" class="gw-service"/>
+            <text x="494" y="92" class="gw-small" text-anchor="start">80 ms</text>
+            <text x="27" y="139" class="gw-label" text-anchor="start">资料 / Profile</text>
+            <rect x="236" y="114" width="124" height="34" rx="3" class="gw-service"/>
+            <text x="370" y="139" class="gw-small" text-anchor="start">40 ms</text>
+            <text x="27" y="186" class="gw-label" text-anchor="start">评论 / Comments</text>
+            <rect x="236" y="161" width="372" height="34" rx="3" class="gw-service"/>
+            <text x="618" y="186" class="gw-small" text-anchor="start">120 ms</text>
+            <text x="28" y="232" class="gw-label" text-anchor="start">组装 / Assemble</text>
+            <rect x="608" y="208" width="62" height="32" rx="3" class="gw-sand"/>
+            <text x="639" y="230" class="gw-small" text-anchor="middle">20</text>
+            <path d="M236 247 H670" class="gw-line"/>
+            <path d="M236 245 v9" class="gw-line"/>
+            <text x="236" y="276" class="gw-small" text-anchor="middle">0</text>
+            <path d="M360 245 v9" class="gw-line"/>
+            <text x="360" y="276" class="gw-small" text-anchor="middle">40</text>
+            <path d="M484 245 v9" class="gw-line"/>
+            <text x="484" y="276" class="gw-small" text-anchor="middle">80</text>
+            <path d="M608 245 v9" class="gw-line"/>
+            <text x="608" y="276" class="gw-small" text-anchor="middle">120</text>
+            <path d="M670 245 v9" class="gw-line"/>
+            <text x="670" y="276" class="gw-small" text-anchor="middle">140</text>
+            <text x="27" y="304" class="gw-small" text-anchor="start">同一次预算 / One budget: max(80, 40, 120) + 20 = 140 ms</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">再让 BFF 独立读取 Profile 和 Comments，每个分支分别返回，而不是把三个服务串成调用链。按 A10，串行需要 80 + 40 + 120 + 20 = 260 ms；并行时，最长分支决定等待时间。</span> <span class="lang-en">Add independent Profile and Comments reads with separate returns rather than chaining services. Under A10, serial work takes 80 + 40 + 120 + 20 = 260 ms; parallel completion is set by the longest branch.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s5t d4s5d">
-          <title id="d4s5t">Absorb only an optional branch failure</title>
-          <desc id="d4s5d">Mobile BFF independently calls Orders, Profile and Comments. Orders and Profile reply successfully. A Comments failure returns only to Mobile BFF and is absorbed as an optional-block degradation. Page JSON returns Mobile BFF to Gateway to L4 LB to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="285" y="18" width="659" height="364" rx="18" class="boundary"/><text x="301" y="40" class="tiny">OPTIONAL BFF · one bounded page aggregation</text>
-          <circle cx="44" cy="186" r="12" class="box"/><path d="M24 232 Q44 200 64 232" class="wire"/><text x="44" y="254" text-anchor="middle" class="label">Client</text>
-          <rect x="140" y="170" width="105" height="85" rx="12" class="box alt"/><text x="192.5" y="209.5" text-anchor="middle" class="label">L4 LB</text><text x="192.5" y="228.5" text-anchor="middle" class="sub">transport</text>
-          <rect x="320" y="165" width="145" height="90" rx="12" class="box"/><text x="392.5" y="207" text-anchor="middle" class="label">Gateway</text><text x="392.5" y="226" text-anchor="middle" class="sub">shared policy</text>
-          <path d="M70 201 L130 201" class="wire"/><polygon points="140,201 130,206 130,196" class="head"/><text x="105" y="189" text-anchor="middle" class="tiny">page</text><path d="M245 201 L310 201" class="wire"/><polygon points="320,201 310,206 310,196" class="head"/>
-          <path d="M320 219 L255 219" class="wire reply"/><polygon points="245,219 255,214 255,224" class="head reply"/><path d="M140 219 L80 219" class="wire reply"/><polygon points="70,219 80,214 80,224" class="head reply"/><text x="105" y="237" text-anchor="middle" class="tiny">200</text>
-          <rect x="570" y="160" width="150" height="110" rx="12" class="box"/><text x="645" y="212" text-anchor="middle" class="label">Mobile BFF</text><text x="645" y="231" text-anchor="middle" class="sub">page shape</text>
-          <path d="M465 201 L560 201" class="wire"/><polygon points="570,201 560,206 560,196" class="head"/><text x="517" y="189" text-anchor="middle" class="tiny">trusted user</text><path d="M570 219 L475 219" class="wire reply"/><polygon points="465,219 475,214 475,224" class="head reply"/><text x="517" y="237" text-anchor="middle" class="tiny">page JSON</text>
-          <rect x="800" y="50" width="130" height="70" rx="12" class="box ok"/><text x="865" y="82" text-anchor="middle" class="label">Orders</text><text x="865" y="101" text-anchor="middle" class="sub">80 ms</text>
-          <path d="M720 176 L732 176 Q740 176 740 168 L740 88 Q740 80 748 80 L790 80" class="wire"/><polygon points="800,80 790,85 790,75" class="head"/><text x="773" y="68" text-anchor="middle" class="tiny">get</text><path d="M800 100 L768 100 Q760 100 760 108 L760 186 Q760 194 752 194 L730 194" class="wire reply"/><polygon points="720,194 730,189 730,199" class="head reply"/><text x="780" y="116" text-anchor="middle" class="tiny">rows</text>
-          <rect x="800" y="180" width="130" height="70" rx="12" class="box ok"/><text x="865" y="212" text-anchor="middle" class="label">Profile</text><text x="865" y="231" text-anchor="middle" class="sub">40 ms</text>
-          <path d="M720 211 L790 211" class="wire"/><polygon points="800,211 790,216 790,206" class="head"/><text x="780" y="199" text-anchor="middle" class="tiny">get</text><path d="M800 229 L730 229" class="wire reply"/><polygon points="720,229 730,224 730,234" class="head reply"/><text x="780" y="247" text-anchor="middle" class="tiny">rows</text>
-          <rect x="800" y="280" width="130" height="60" rx="12" class="box ok"/><text x="865" y="307" text-anchor="middle" class="label">Comments</text><text x="865" y="326" text-anchor="middle" class="sub">120 ms</text>
-          <g class="is-new">
-            <path d="M720 246 L752 246 Q760 246 760 254 L760 294 Q760 302 768 302 L790 302" class="wire"/><polygon points="800,302 790,307 790,297" class="head"/><path d="M800 320 L748 320 Q740 320 740 312 L740 265 Q740 260 735 260 L730 260" class="wire fail"/><polygon points="720,260 730,255 730,265" class="head fail"/><text x="720" y="365" class="tiny">optional failure stops at BFF</text>
-            <text x="301" y="328" class="clock">parallel: max(80, 40, 120) + 20 = 140 ms</text><text x="301" y="355" class="tiny">optional comments may degrade; Orders may not</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">这一帧展示评论分支故障：红线只返回到 Mobile BFF，BFF 按策略降级可选评论区块，页面仍经 Gateway、L4 LB 返回。max(80,40,120)+20=140 ms 只是一次预算示例，不能用三项服务 p99 直接算出页面 p99。</span> <span class="lang-en">The complete picture switches to a comments failure. Its red line stops at Mobile BFF, where the optional block may degrade; the page still returns through Gateway and L4 LB. max(80,40,120)+20=140 ms is a budget illustration, not a composed page p99.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">可选分支的故障止于哪里？</span><span class="lang-en">Where does an optional branch failure stop?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 818 753" class="board" style="--drawing-width:818" role="img" aria-labelledby="d4s5t d4s5d">
+            <title id="d4s5t">可选分支的故障止于哪里？ / Where does an optional branch failure stop?</title>
+            <desc id="d4s5d">BFF 在同一轮发出三项独立读取，Orders 和 Profile 返回数据，Comments 的故障只回到 BFF。BFF 标明评论不可用；页面仍经网关和 L4 返回。 BFF issues independent reads in one fan-out. Orders and Profile return data; only the comments branch fails back to BFF. BFF marks it unavailable and the page still returns through Gateway and L4.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d4s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d4s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">这一帧展示评论分支故障：红线只返回到 Mobile BFF，BFF 按策略降级可选评论区块，页面仍经 Gateway、L4 LB 返回。max(80,40,120)+20=140 ms 只是一次预算示例，不能用三项服务 p99 直接算出页面 p99。<small class="gw-key">三条实线独立发出，不互相等待。铜色虚线返回数据，红色短虚线只回到 BFF。</small></span> <span class="lang-en">The complete picture switches to a comments failure. Its red line stops at Mobile BFF, where the optional block may degrade; the page still returns through Gateway and L4 LB. max(80,40,120)+20=140 ms is a budget illustration, not a composed page p99.<small class="gw-key">The three reads do not wait for one another. Copper dashes return data; short red dashes stop at BFF.</small></span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>只有移动页面确实需要统一返回 Orders、Profile 和 Comments 的数据时，才加入 Mobile BFF。Gateway 保留共享认证和入口配额；BFF 接收可信上下文，让各分支在同一个剩余期限内并行读取，再沿原路径返回页面 JSON。按 A10，同一次预算示例串行需要 80+40+120+20=<strong>260 ms</strong>，并行需要 max(80,40,120)+20=<strong>140 ms</strong>。这里没有给出各分支尾延迟的联合分布，不能取各服务 p99 的最大值，当作页面 p99。</p><p>本例明确把 Comments 设为可选分支，失败就在 BFF 结束，并标记为 unavailable；Orders 则是必需分支，不能用空数组把失败伪装成“没有订单”。聚合还要限制分支数量、响应大小、分支并发和缓存。也可以由客户端多次调用，或建立专门的读模型，分别付出网络往返成本，或数据同步与陈旧的代价。退款、库存和跨服务补偿需要持久的业务编排，不能悄悄放进页面聚合。</p></div><div class="lang-en"><p>Add Mobile BFF only when a page needs one data shape across Orders, Profile and Comments. Gateway retains shared authentication and quota. BFF accepts trusted context, fans out under one remaining deadline, and returns page JSON along the original path. A10's single-run example is <strong>260 ms</strong> serial versus <strong>140 ms</strong> parallel. Maximum service p99 is not page p99 without the joint tail distribution.</p><p>Comments is optional: mark it unavailable at BFF. Orders is required: an error cannot masquerade as an empty order list. Cap fan-out, branch concurrency, response size and caches. Direct client calls or a dedicated read model trade network round trips against synchronization/staleness. Inventory, refunds and compensation require durable business orchestration, outside page aggregation.</p></div></div></section>
 
 <section><h2><span class="lang-zh">版本路由：每次请求固定快照，回滚改变后续路由</span><span class="lang-en">Version routing: pin a snapshot; rollback affects future work</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s1t d5s1d">
-          <title id="d5s1t">Match before selecting a version</title>
-          <desc id="d5s1d">Client to L4 LB to Gateway to Orders v1. Replies return Orders v1 to Gateway to L4 LB to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ROUTING · versioned policy, stable cohort</text>
-            <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-            <rect x="155" y="180" width="110" height="85" rx="12" class="box alt"/><text x="210" y="219.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="238.5" text-anchor="middle" class="sub">healthy pool</text>
-            <rect x="385" y="175" width="185" height="100" rx="12" class="box"/><text x="477.5" y="222" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="241" text-anchor="middle" class="sub">match + cohort</text>
-            <path d="M70 211 L145 211" class="wire"/><polygon points="155,211 145,216 145,206" class="head"/><path d="M265 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="325" y="199" text-anchor="middle" class="tiny">route match</text>
-            <path d="M385 229 L275 229" class="wire reply"/><polygon points="265,229 275,224 275,234" class="head reply"/><text x="325" y="247" text-anchor="middle" class="tiny">reply</text><path d="M155 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-            <rect x="785" y="100" width="145" height="70" rx="12" class="box ok"/><text x="857.5" y="132" text-anchor="middle" class="label">Orders v1</text><text x="857.5" y="151" text-anchor="middle" class="sub">stable</text>
-            <path d="M570 197 L642 197 Q650 197 650 189 L650 130 Q650 122 658 122 L775 122" class="wire"/><polygon points="785,122 775,127 775,117" class="head"/><text x="715" y="110" text-anchor="middle" class="tiny">cohort 100%</text><path d="M785 140 L678 140 Q670 140 670 148 L670 207 Q670 215 662 215 L580 215" class="wire reply"/><polygon points="570,215 580,210 580,220" class="head reply"/><text x="718" y="158" text-anchor="middle" class="tiny">reply</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">七层（L7）路由先匹配规范化的 host、method 和 path，再选择下游。这一帧只接 Orders v1；L4 LB 不解析 /orders，也不根据 HTTP 头决定业务灰度。</span> <span class="lang-en">L7 matches normalized host, method, and path before choosing a backend. Start with Orders v1 only. L4 LB does not interpret /orders or make business canary decisions from HTTP headers.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">谁先匹配路由，再选择版本？</span><span class="lang-en">Who matches a route before selecting a version?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 827 744" class="board" style="--drawing-width:827" role="img" aria-labelledby="d5s1t d5s1d">
+            <title id="d5s1t">谁先匹配路由，再选择版本？ / Who matches a route before selecting a version?</title>
+            <desc id="d5s1d">L4 不解析业务路径；网关匹配已规范化的 host、method 和 path，该快照把所有匹配请求送往 Orders v1，响应逐跳返回。 L4 does not match HTTP paths. Gateway matches normalized host, method and path; this snapshot sends all matching requests to Orders v1. Responses retrace the path.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d5s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d5s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">七层（L7）路由先匹配规范化的 host、method 和 path，再选择下游。这一帧只接 Orders v1；L4 LB 不解析 /orders，也不根据 HTTP 头决定业务灰度。<small class="gw-key">实线是请求，铜色虚线是返回。</small></span> <span class="lang-en">L7 matches normalized host, method, and path before choosing a backend. Start with Orders v1 only. L4 LB does not interpret /orders or make business canary decisions from HTTP headers.<small class="gw-key">Solid arrows are requests; dashed copper arrows are replies.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s2t d5s2d">
-          <title id="d5s2t">Distribute a validated snapshot</title>
-          <desc id="d5s2d">The Orders v1 request path remains. Control plane asynchronously pushes a snapshot to Gateway, which reports status. The hot path reads local configuration.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ROUTING · versioned policy, stable cohort</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="180" width="110" height="85" rx="12" class="box alt"/><text x="210" y="219.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="238.5" text-anchor="middle" class="sub">healthy pool</text>
-          <rect x="385" y="175" width="185" height="100" rx="12" class="box"/><text x="477.5" y="222" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="241" text-anchor="middle" class="sub">match + cohort</text>
-          <path d="M70 211 L145 211" class="wire"/><polygon points="155,211 145,216 145,206" class="head"/><path d="M265 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="325" y="199" text-anchor="middle" class="tiny">route match</text>
-          <path d="M385 229 L275 229" class="wire reply"/><polygon points="265,229 275,224 275,234" class="head reply"/><text x="325" y="247" text-anchor="middle" class="tiny">reply</text><path d="M155 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <rect x="785" y="100" width="145" height="70" rx="12" class="box ok"/><text x="857.5" y="132" text-anchor="middle" class="label">Orders v1</text><text x="857.5" y="151" text-anchor="middle" class="sub">stable</text>
-          <path d="M570 197 L642 197 Q650 197 650 189 L650 130 Q650 122 658 122 L775 122" class="wire"/><polygon points="785,122 775,127 775,117" class="head"/><text x="715" y="110" text-anchor="middle" class="tiny">cohort 100%</text><path d="M785 140 L678 140 Q670 140 670 148 L670 207 Q670 215 662 215 L580 215" class="wire reply"/><polygon points="570,215 580,210 580,220" class="head reply"/><text x="718" y="158" text-anchor="middle" class="tiny">reply</text>
-          <g class="is-new">
-            <rect x="400" y="60" width="155" height="60" rx="12" class="box alt"/><text x="477.5" y="87" text-anchor="middle" class="label">Control plane</text><text x="477.5" y="106" text-anchor="middle" class="sub">snapshot v42</text>
-            <path d="M440 120 L440 165" class="wire async"/><polygon points="440,175 435,165 445,165" class="head async"/><text x="428" y="150" text-anchor="end" class="tiny">push</text><path d="M515 175 L515 130" class="wire reply"/><polygon points="515,120 520,130 510,130" class="head reply"/><text x="527" y="150" class="tiny">status</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">灰度策略来自有版本的配置快照，不需要每个请求都临时询问发布系统。网关先验证快照，再启用；汇报“已接收”也不代表所有实例都已经应用。[7]</span> <span class="lang-en">Canary policy comes from a versioned snapshot, not a per-request call to the release system. Validate before activation; reporting receipt does not mean all instances have applied it. [7]</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">发布 v42 就等于所有实例已应用吗？</span><span class="lang-en">Does publishing v42 mean every instance applied it?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 534 503" class="board" style="--drawing-width:534" role="img" aria-labelledby="d5s2t d5s2d">
+            <title id="d5s2t">发布 v42 就等于所有实例已应用吗？ / Does publishing v42 mean every instance applied it?</title>
+            <desc id="d5s2d">控制面异步发送 v42；每个网关验证并启用本地快照，单个实例分别汇报状态。收到版本不证明所有实例已经启用它。 The control plane distributes v42 outside request processing. Each gateway validates and activates its own snapshot; a receipt alone is not proof that every gateway applied it.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d5s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d5s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">灰度策略来自有版本的配置快照，不需要每个请求都临时询问发布系统。网关先验证快照，再启用；汇报“已接收”也不代表所有实例都已经应用。[7]<small class="gw-key">长虚线是异步配置和状态，不是业务请求或响应。</small></span> <span class="lang-en">Canary policy comes from a versioned snapshot, not a per-request call to the release system. Validate before activation; reporting receipt does not mean all instances have applied it. [7]<small class="gw-key">Long dashes carry asynchronous config or status, not business requests or replies.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s3t d5s3d">
-          <title id="d5s3t">Add a canary backend</title>
-          <desc id="d5s3d">Gateway routes independent cohorts to Orders v1 or Orders v2, never v1 to v2. Either version replies to Gateway, then L4 LB, then Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ROUTING · versioned policy, stable cohort</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="180" width="110" height="85" rx="12" class="box alt"/><text x="210" y="219.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="238.5" text-anchor="middle" class="sub">healthy pool</text>
-          <rect x="385" y="175" width="185" height="100" rx="12" class="box"/><text x="477.5" y="222" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="241" text-anchor="middle" class="sub">match + cohort</text>
-          <path d="M70 211 L145 211" class="wire"/><polygon points="155,211 145,216 145,206" class="head"/><path d="M265 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="325" y="199" text-anchor="middle" class="tiny">route match</text>
-          <path d="M385 229 L275 229" class="wire reply"/><polygon points="265,229 275,224 275,234" class="head reply"/><text x="325" y="247" text-anchor="middle" class="tiny">reply</text><path d="M155 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <rect x="785" y="100" width="145" height="70" rx="12" class="box ok"/><text x="857.5" y="132" text-anchor="middle" class="label">Orders v1</text><text x="857.5" y="151" text-anchor="middle" class="sub">stable</text>
-          <path d="M570 197 L642 197 Q650 197 650 189 L650 130 Q650 122 658 122 L775 122" class="wire"/><polygon points="785,122 775,127 775,117" class="head"/><text x="715" y="110" text-anchor="middle" class="tiny">cohort 90%</text><path d="M785 140 L678 140 Q670 140 670 148 L670 207 Q670 215 662 215 L580 215" class="wire reply"/><polygon points="570,215 580,210 580,220" class="head reply"/><text x="718" y="158" text-anchor="middle" class="tiny">reply</text>
-          <rect x="400" y="60" width="155" height="60" rx="12" class="box alt"/><text x="477.5" y="87" text-anchor="middle" class="label">Control plane</text><text x="477.5" y="106" text-anchor="middle" class="sub">snapshot v42</text>
-          <path d="M440 120 L440 165" class="wire async"/><polygon points="440,175 435,165 445,165" class="head async"/><text x="428" y="150" text-anchor="end" class="tiny">push</text><path d="M515 175 L515 130" class="wire reply"/><polygon points="515,120 520,130 510,130" class="head reply"/><text x="527" y="150" class="tiny">status</text>
-          <g class="is-new">
-            <rect x="785" y="270" width="145" height="70" rx="12" class="box alt"/><text x="857.5" y="302" text-anchor="middle" class="label">Orders v2</text><text x="857.5" y="321" text-anchor="middle" class="sub">canary</text>
-            <path d="M570 243 L642 243 Q650 243 650 251 L650 284 Q650 292 658 292 L775 292" class="wire"/><polygon points="785,292 775,297 775,287" class="head"/><text x="716" y="280" text-anchor="middle" class="tiny">cohort 10%</text><path d="M785 310 L638 310 Q630 310 630 302 L630 265 Q630 257 622 257 L580 257" class="wire reply"/><polygon points="570,257 580,252 580,262" class="head reply"/><text x="716" y="328" text-anchor="middle" class="tiny">reply</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">加入 Orders v2 后，目标是把用户按 90% 和 10% 分组。只有每人请求速率相同时，1 万 QPS 中才约有 1,000 QPS 发往 v2；如果灰度组中有热点用户，实际请求比例就会偏离 10%。</span> <span class="lang-en">Add Orders v2 with a target 90/10 cohort split. If users have equal request rates, roughly 1,000 of 10,000 QPS reach v2. Hot users inside the cohort can push the actual request share away from 10%.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">两个版本是串行还是二选一？</span><span class="lang-en">Are the two versions chained or alternatives?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1423 214" class="board" style="--drawing-width:1423" role="img" aria-labelledby="d5s3t d5s3d">
+            <title id="d5s3t">两个版本是串行还是二选一？ / Are the two versions chained or alternatives?</title>
+            <desc id="d5s3d">网关按配置从 Orders v1 和 v2 中只选一个目标：用户分组目标为 90% / 10%，不是每秒请求量的硬比例。两个版本之间没有转发。 Gateway chooses exactly one of Orders v1 or v2. The 90/10 targets apply to user cohorts, not necessarily to request volume. Neither version forwards to the other.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d5s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d5s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">加入 Orders v2 后，目标是把用户按 90% 和 10% 分组。只有每人请求速率相同时，1 万 QPS 中才约有 1,000 QPS 发往 v2；如果灰度组中有热点用户，实际请求比例就会偏离 10%。<small class="gw-key">实线是可选其一的路由；每次请求只走一支。</small></span> <span class="lang-en">Add Orders v2 with a target 90/10 cohort split. If users have equal request rates, roughly 1,000 of 10,000 QPS reach v2. Hot users inside the cohort can push the actual request share away from 10%.<small class="gw-key">Solid branches are alternative routes; each request takes only one.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s4t d5s4d">
-          <title id="d5s4t">Choose a trusted stable cohort</title>
-          <desc id="d5s4d">The same two paths remain. Gateway assigns the cohort using the trusted tenant and subject hash rather than untrusted client headers.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ROUTING · versioned policy, stable cohort</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="180" width="110" height="85" rx="12" class="box alt"/><text x="210" y="219.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="238.5" text-anchor="middle" class="sub">healthy pool</text>
-          <rect x="385" y="175" width="185" height="100" rx="12" class="box"/><text x="477.5" y="222" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="241" text-anchor="middle" class="sub">match + cohort</text>
-          <path d="M70 211 L145 211" class="wire"/><polygon points="155,211 145,216 145,206" class="head"/><path d="M265 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="325" y="199" text-anchor="middle" class="tiny">route match</text>
-          <path d="M385 229 L275 229" class="wire reply"/><polygon points="265,229 275,224 275,234" class="head reply"/><text x="325" y="247" text-anchor="middle" class="tiny">reply</text><path d="M155 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <rect x="785" y="100" width="145" height="70" rx="12" class="box ok"/><text x="857.5" y="132" text-anchor="middle" class="label">Orders v1</text><text x="857.5" y="151" text-anchor="middle" class="sub">stable</text>
-          <path d="M570 197 L642 197 Q650 197 650 189 L650 130 Q650 122 658 122 L775 122" class="wire"/><polygon points="785,122 775,127 775,117" class="head"/><text x="715" y="110" text-anchor="middle" class="tiny">cohort 90%</text><path d="M785 140 L678 140 Q670 140 670 148 L670 207 Q670 215 662 215 L580 215" class="wire reply"/><polygon points="570,215 580,210 580,220" class="head reply"/><text x="718" y="158" text-anchor="middle" class="tiny">reply</text>
-          <rect x="400" y="60" width="155" height="60" rx="12" class="box alt"/><text x="477.5" y="87" text-anchor="middle" class="label">Control plane</text><text x="477.5" y="106" text-anchor="middle" class="sub">snapshot v42</text>
-          <path d="M440 120 L440 165" class="wire async"/><polygon points="440,175 435,165 445,165" class="head async"/><text x="428" y="150" text-anchor="end" class="tiny">push</text><path d="M515 175 L515 130" class="wire reply"/><polygon points="515,120 520,130 510,130" class="head reply"/><text x="527" y="150" class="tiny">status</text>
-          <rect x="785" y="270" width="145" height="70" rx="12" class="box alt"/><text x="857.5" y="302" text-anchor="middle" class="label">Orders v2</text><text x="857.5" y="321" text-anchor="middle" class="sub">canary</text>
-          <path d="M570 243 L642 243 Q650 243 650 251 L650 284 Q650 292 658 292 L775 292" class="wire"/><polygon points="785,292 775,297 775,287" class="head"/><text x="716" y="280" text-anchor="middle" class="tiny">cohort 10%</text><path d="M785 310 L638 310 Q630 310 630 302 L630 265 Q630 257 622 257 L580 257" class="wire reply"/><polygon points="570,257 580,252 580,262" class="head reply"/><text x="716" y="328" text-anchor="middle" class="tiny">reply</text>
-          <g class="is-new">
-            <text x="385" y="356" class="clock">hash(tenant, subject) · stable for a rollout</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">同一用户如何留在同一版本？</span><span class="lang-en">How does one user stay in one version?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 720 249" class="board gw-chart" style="--drawing-width:720" role="img" aria-labelledby="d5s4t d5s4d">
+            <title id="d5s4t">同一用户如何留在同一版本？ / How does one user stay in one version?</title>
+            <desc id="d5s4d">网关用经验证的 tenant、subject 和本次发布的 salt 做稳定映射，将用户分入 90% / 10% 两组。用户自填的 x-canary 头不能授予内部版本权限。 Gateway hashes verified tenant, subject and rollout salt into stable 90/10 user cohorts. A client-supplied x-canary header does not grant access to an internal version.</desc>
+            <text x="28" y="38" class="gw-strong" text-anchor="start">由可信身份计算 / Hash a verified identity</text>
+            <text x="28" y="76" class="gw-label" text-anchor="start">hash(tenant, subject, rollout salt) → cohort</text>
+            <rect x="30" y="100" width="594" height="52" rx="0" class="gw-sand"/>
+            <rect x="624" y="100" width="66" height="52" rx="0" class="gw-canary"/>
+            <text x="315" y="133" class="gw-label" text-anchor="middle">Orders v1 · 90%</text>
+            <text x="657" y="133" class="gw-label" text-anchor="middle">v2</text>
+            <path d="M657 153 v16 h-35" class="gw-line"/>
+            <text x="611" y="177" class="gw-small" text-anchor="end">Orders v2 · 10%</text>
+            <text x="29" y="213" class="gw-label" text-anchor="start">分母是用户，不是请求 / Share of users, not requests</text>
+            <text x="29" y="240" class="gw-small" text-anchor="start">同一轮发布保持分组；外部头不授予权限。 / No access from client headers.</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">网关用可信身份做稳定分组（cohort），同一次发布中保持分组不变。用户自填 x-canary 不能获得内部版本权限；明确授权的测试身份可以使用单独规则，版本兼容性仍由服务保证。</span> <span class="lang-en">Use verified identity for a stable cohort throughout one rollout. A client-supplied x-canary cannot grant internal-version access. Authorized test identities may have a separate rule; the services still enforce compatibility.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s5t d5s5d">
-          <title id="d5s5t">Rollback changes future routing</title>
-          <desc id="d5s5d">Control plane pushes rollback snapshot v43. New requests go to Orders v1 and replies return through Gateway and L4 LB. The complete Orders v2 request and reply paths are muted. In-flight writes are not replayed.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">ROUTING · versioned policy, stable cohort</text>
-          <circle cx="44" cy="196" r="12" class="box"/><path d="M24 242 Q44 210 64 242" class="wire"/><text x="44" y="264" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="180" width="110" height="85" rx="12" class="box alt"/><text x="210" y="219.5" text-anchor="middle" class="label">L4 LB</text><text x="210" y="238.5" text-anchor="middle" class="sub">healthy pool</text>
-          <rect x="385" y="175" width="185" height="100" rx="12" class="box"/><text x="477.5" y="222" text-anchor="middle" class="label">Gateway</text><text x="477.5" y="241" text-anchor="middle" class="sub">match + cohort</text>
-          <path d="M70 211 L145 211" class="wire"/><polygon points="155,211 145,216 145,206" class="head"/><path d="M265 211 L375 211" class="wire"/><polygon points="385,211 375,216 375,206" class="head"/><text x="325" y="199" text-anchor="middle" class="tiny">route match</text>
-          <path d="M385 229 L275 229" class="wire reply"/><polygon points="265,229 275,224 275,234" class="head reply"/><text x="325" y="247" text-anchor="middle" class="tiny">reply</text><path d="M155 229 L80 229" class="wire reply"/><polygon points="70,229 80,224 80,234" class="head reply"/>
-          <rect x="785" y="100" width="145" height="70" rx="12" class="box ok"/><text x="857.5" y="132" text-anchor="middle" class="label">Orders v1</text><text x="857.5" y="151" text-anchor="middle" class="sub">stable</text>
-          <path d="M570 197 L642 197 Q650 197 650 189 L650 130 Q650 122 658 122 L775 122" class="wire"/><polygon points="785,122 775,127 775,117" class="head"/><text x="715" y="110" text-anchor="middle" class="tiny">cohort 100%</text><path d="M785 140 L678 140 Q670 140 670 148 L670 207 Q670 215 662 215 L580 215" class="wire reply"/><polygon points="570,215 580,210 580,220" class="head reply"/><text x="718" y="158" text-anchor="middle" class="tiny">reply</text>
-          <rect x="400" y="60" width="155" height="60" rx="12" class="box alt"/><text x="477.5" y="87" text-anchor="middle" class="label">Control plane</text><text x="477.5" y="106" text-anchor="middle" class="sub">snapshot v43</text>
-          <path d="M440 120 L440 165" class="wire async"/><polygon points="440,175 435,165 445,165" class="head async"/><text x="428" y="150" text-anchor="end" class="tiny">push</text><path d="M515 175 L515 130" class="wire reply"/><polygon points="515,120 520,130 510,130" class="head reply"/><text x="527" y="150" class="tiny">status</text>
-          <rect x="785" y="270" width="145" height="70" rx="12" class="box alt"/><text x="857.5" y="302" text-anchor="middle" class="label">Orders v2</text><text x="857.5" y="321" text-anchor="middle" class="sub">canary</text>
-          <path d="M570 243 L642 243 Q650 243 650 251 L650 284 Q650 292 658 292 L775 292" class="wire muted"/><polygon points="785,292 775,297 775,287" class="head muted"/><text x="716" y="280" text-anchor="middle" class="tiny">cohort 10%</text><path d="M785 310 L638 310 Q630 310 630 302 L630 265 Q630 257 622 257 L580 257" class="wire reply muted"/><polygon points="570,257 580,252 580,262" class="head reply muted"/><text x="716" y="328" text-anchor="middle" class="tiny">reply</text>
-          <g class="is-new">
-            <rect x="610" y="62" width="310" height="20" rx="10" class="badge"/><text x="765" y="76" text-anchor="middle" class="badge-text">v43: new requests 100% to Orders v1</text><text x="385" y="356" class="clock">in-flight writes stay on their original attempt</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">应用回滚快照 v43 后，新请求全部路由到 v1，图中的 v2 路径随之变淡。已经发出的写请求不能自动换版本重放；仍持有 v42 的网关说明传播尚未完成，所以要检查实例实际应用的版本，不能只看配置发布成功。</span> <span class="lang-en">Rollback v43 sends all new requests to v1, and the entire v2 route is muted. In-flight writes cannot automatically replay against another version. Instances still using v42 define the propagation window; inspect applied versions, not only publication success.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">回滚改变的是哪些请求？</span><span class="lang-en">Which requests does rollback change?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 676 597" class="board" style="--drawing-width:676" role="img" aria-labelledby="d5s5t d5s5d">
+            <title id="d5s5t">回滚改变的是哪些请求？ / Which requests does rollback change?</title>
+            <desc id="d5s5d">某一网关应用 v43 后把新请求全部送往 v1；在途写仍属于原尝试，不在另一个版本重放。其他网关可能仍在 v42。 Once a gateway applies v43 it sends new requests to v1 only. In-flight writes stay with their original attempt and are not replayed on another version. Other gateways may still hold v42.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d5s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d5s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">图示已应用回滚快照 v43 的一台网关：新请求全部路由到 v1，已经发出的写请求不换版本重放。仍持有 v42 的网关说明传播尚未完成；要检查实例实际应用的版本，不能只看配置发布成功。<small class="gw-key">长虚线是发布；实线是新请求，铜色虚线是业务返回。</small></span> <span class="lang-en">This gateway has applied rollback snapshot v43: new requests go to v1 only. In-flight writes are not automatically replayed on a different version. Other gateways may still hold v42 during propagation; inspect applied versions, not just successful publication.<small class="gw-key">Long dashes: publication. Solid: new request. Copper dashes: business reply.</small></span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>路由使用同一套规范化 host、method 和 path，并规定明确优先级：具体规则先于默认规则，未匹配的入口请求默认拒绝或返回 404。[9] 网关用可信身份中的 tenant、subject 和本轮发布的 salt 做稳定分组，把 10% 用户导向 v2。只有每人请求速率相等，才能估算为 10,000×10%=1,000 QPS；热点用户会改变实际流量比例。客户端自填的 x-canary 不授予内部版本权限。</p><p>每次请求固定路由 route、策略版本 policy_version、用户分组 cohort 和目标版本，重试也只能选择该版本内的兼容实例。v43 回滚改变后续路由，把新请求导向 v1，但部分网关可能仍持 v42。观测时要检查各实例实际应用的版本和各版本错误率，避免全站平均值稀释问题。跨版本数据兼容由服务负责，网关调整权重不能撤销已经提交的写。若 v2 创建订单超时，不能自动换 v1 重放，而应沿用原业务键查询结果或对账。</p></div><div class="lang-en"><p>Match one normalized host/method/path with explicit precedence, specific rules before defaults, and deny/404 unmatched ingress. [9] Hash verified tenant, subject and rollout salt for a stable 10% user cohort on v2. Only equal per-user rates imply about 1,000 of 10,000 QPS; hotspots skew traffic. A public x-canary header grants no internal-version access.</p><p>Pin route, policy_version, cohort and backend version per request; retries may select only compatible instances of that version. Rollback v43 changes future routing to v1 while some gateways may retain v42. Observe actually applied versions and version-specific errors. Services own data compatibility; routing weights cannot undo committed writes. Never replay an uncertain v2 order creation onto v1 automatically: query/reconcile using the original business key.</p></div></div></section>
 
 <section><h2><span class="lang-zh">固定请求期限，用重试信用和熔断探针约束负载</span><span class="lang-en">Fixed deadlines, retry credits and breaker probes</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s1t d6s1d">
-          <title id="d6s1t">Divide an end-to-end deadline</title>
-          <desc id="d6s1d">Client to L4 LB to Gateway to Orders; successful reply returns Orders to Gateway to L4 LB to Client. Total deadline is 300 ms.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">RESILIENCE · one end-to-end deadline</text>
-            <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-            <rect x="155" y="155" width="110" height="80" rx="12" class="box alt"/><text x="210" y="192" text-anchor="middle" class="label">L4 LB</text><text x="210" y="211" text-anchor="middle" class="sub">transport</text>
-            <rect x="410" y="150" width="175" height="90" rx="12" class="box"/><text x="497.5" y="192" text-anchor="middle" class="label">Gateway</text><text x="497.5" y="211" text-anchor="middle" class="sub">deadline + budgets</text>
-            <rect x="770" y="150" width="150" height="90" rx="12" class="box ok"/><text x="845" y="192" text-anchor="middle" class="label">Orders</text><text x="845" y="211" text-anchor="middle" class="sub">bounded execution</text>
-            <path d="M70 186 L145 186" class="wire"/><polygon points="155,186 145,191 145,181" class="head"/><path d="M265 186 L400 186" class="wire"/><polygon points="410,186 400,191 400,181" class="head"/><text x="337" y="174" text-anchor="middle" class="tiny">remaining budget</text>
-            <rect x="410" y="62" width="180" height="20" rx="10" class="badge"/><text x="500" y="76" text-anchor="middle" class="badge-text">total budget 300 ms</text><text x="136" y="94" class="tiny">20 ms policy · 240 ms upstream · 40 ms reserve</text>
-            <path d="M585 182 L760 182" class="wire"/><polygon points="770,182 760,187 760,177" class="head"/><text x="680" y="170" text-anchor="middle" class="tiny">attempt ≤ 240 ms</text><path d="M770 208 L595 208" class="wire reply"/><polygon points="585,208 595,203 595,213" class="head reply"/><text x="680" y="226" text-anchor="middle" class="tiny">200</text>
-            <path d="M410 204 L275 204" class="wire reply"/><polygon points="265,204 275,199 275,209" class="head reply"/><text x="337" y="222" text-anchor="middle" class="tiny">200</text><path d="M155 204 L80 204" class="wire reply"/><polygon points="70,204 80,199 80,209" class="head reply"/>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">300 ms 应如何分配？</span><span class="lang-en">How is a 300 ms deadline divided?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 730 257" class="board gw-chart" style="--drawing-width:730" role="img" aria-labelledby="d6s1t d6s1d">
+            <title id="d6s1t">300 ms 应如何分配？ / How is a 300 ms deadline divided?</title>
+            <desc id="d6s1d">同一截止时间包含入口策略 20 ms、下游等待最多 240 ms、回程与余量 40 ms。所有尝试共用下游窗口，不能每跳重新计时。 One deadline covers 20 ms for ingress policy, at most 240 ms for upstream work, and 40 ms for return and reserve. Attempts share the upstream window; hops do not reset the clock.</desc>
+            <text x="27" y="37" class="gw-strong" text-anchor="start">一个端到端截止时间 / One end-to-end deadline</text>
+            <rect x="32" y="87" width="44" height="55" rx="0" class="gw-sand"/>
+            <rect x="76" y="87" width="528" height="55" rx="0" class="gw-service"/>
+            <rect x="604" y="87" width="88" height="55" rx="0" class="gw-aux"/>
+            <text x="340" y="121" class="gw-white" text-anchor="middle">下游最多 240 ms / Upstream ≤ 240 ms</text>
+            <path d="M54 86 v-24 h37" class="gw-line"/>
+            <text x="98" y="69" class="gw-small" text-anchor="start">入口策略 / Policy: 20 ms</text>
+            <path d="M648 143 v22 h-25" class="gw-line"/>
+            <text x="613" y="173" class="gw-small" text-anchor="end">回程与余量 / Return + reserve: 40 ms</text>
+            <path d="M32 195 H692" class="gw-line"/>
+            <path d="M32 191 v10" class="gw-line"/>
+            <text x="32" y="226" class="gw-small" text-anchor="middle">0</text>
+            <path d="M76 191 v10" class="gw-line"/>
+            <text x="76" y="226" class="gw-small" text-anchor="middle">20</text>
+            <path d="M604 191 v10" class="gw-line"/>
+            <text x="604" y="226" class="gw-small" text-anchor="middle">260</text>
+            <path d="M692 191 v10" class="gw-line"/>
+            <text x="692" y="226" class="gw-small" text-anchor="middle">300 ms</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先从 300 ms 总预算倒推：入口策略处理 20 ms，下游最多 240 ms，回程与余量 40 ms。成功响应仍须逐跳返回；网关按期限停止等待，不能让慢请求无限延长等待时间。</span> <span class="lang-en">Work backward from 300 ms: 20 ms for ingress policy, at most 240 ms upstream, and 40 ms for return and reserve. Successful responses return hop by hop; a timeout prevents holding gateway capacity forever.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s2t d6s2d">
-          <title id="d6s2t">Return an upstream timeout hop by hop</title>
-          <desc id="d6s2d">The upstream request exceeds 240 ms with no Orders response; its return is muted. Gateway locally generates 504 and failure returns Gateway to L4 LB to Client. Timeout does not assert rollback.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">RESILIENCE · one end-to-end deadline</text>
-          <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="155" width="110" height="80" rx="12" class="box alt"/><text x="210" y="192" text-anchor="middle" class="label">L4 LB</text><text x="210" y="211" text-anchor="middle" class="sub">transport</text>
-          <rect x="410" y="150" width="175" height="90" rx="12" class="box"/><text x="497.5" y="192" text-anchor="middle" class="label">Gateway</text><text x="497.5" y="211" text-anchor="middle" class="sub">deadline + budgets</text>
-          <rect x="770" y="150" width="150" height="90" rx="12" class="box ok"/><text x="845" y="192" text-anchor="middle" class="label">Orders</text><text x="845" y="211" text-anchor="middle" class="sub">bounded execution</text>
-          <path d="M70 186 L145 186" class="wire"/><polygon points="155,186 145,191 145,181" class="head"/><path d="M265 186 L400 186" class="wire"/><polygon points="410,186 400,191 400,181" class="head"/><text x="337" y="174" text-anchor="middle" class="tiny">remaining budget</text>
-          <rect x="410" y="62" width="180" height="20" rx="10" class="badge"/><text x="500" y="76" text-anchor="middle" class="badge-text">total budget 300 ms</text><text x="136" y="94" class="tiny">20 ms policy · 240 ms upstream · 40 ms reserve</text>
-          <path d="M585 182 L760 182" class="wire"/><polygon points="770,182 760,187 760,177" class="head"/><text x="680" y="170" text-anchor="middle" class="tiny">attempt ≤ 240 ms</text><path d="M770 208 L595 208" class="wire reply muted"/><polygon points="585,208 595,203 595,213" class="head reply muted"/><text x="680" y="226" text-anchor="middle" class="tiny">no response</text>
-          <g class="is-new">
-            <path d="M410 204 L275 204" class="wire fail"/><polygon points="265,204 275,199 275,209" class="head fail"/><text x="337" y="222" text-anchor="middle" class="tiny">504</text><path d="M155 204 L80 204" class="wire fail"/><polygon points="70,204 80,199 80,209" class="head fail"/>
-            <rect x="610" y="62" width="275" height="20" rx="10" class="badge"/><text x="747.5" y="76" text-anchor="middle" class="badge-text">timeout: 504 generated at Gateway</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">这一帧中，Orders 未能及时回复，淡色回程表示尚未收到响应。Gateway 的本地期限到点后生成 504，经 L4 LB 返回 Client；停止等待不能证明业务事务已经回滚。[6]</span> <span class="lang-en">Orders has not replied in time; its muted return means no response was received. Gateway locally generates 504 when the deadline expires, and failure returns through L4 LB to Client. Stopping the wait does not prove rollback. [6]</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">谁判断上游已经超时？</span><span class="lang-en">Who decides the upstream timed out?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 846 765" class="board" style="--drawing-width:846" role="img" aria-labelledby="d6s2t d6s2d">
+            <title id="d6s2t">谁判断上游已经超时？ / Who decides the upstream timed out?</title>
+            <desc id="d6s2d">Orders 未在窗口内回复；网关本地期限到点后生成 504，经 L4 返回。没有来自 Orders 的超时应答，也不能由此证明订单回滚。 Orders has not replied by the upstream deadline. Gateway generates 504 locally and returns it through L4; there is no timeout message from Orders and no proof of rollback.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d6s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d6s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">Orders 未能及时回复，因此图上没有来自 Orders 的返回线。Gateway 的本地期限到点后生成 504，经 L4 LB 返回 Client；停止等待不能证明业务事务已经回滚。[6]<small class="gw-key">没有 Orders 的返回箭头，红色短虚线从网关开始。</small></span> <span class="lang-en">Orders has not replied in time, so no arrow returns from Orders. Gateway generates 504 when its own deadline expires and returns it through L4 LB. Stopping the wait does not prove rollback. [6]<small class="gw-key">There is no reply arrow from Orders; short red dashes start at Gateway.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s3t d6s3d">
-          <title id="d6s3t">A bounded safe retry</title>
-          <desc id="d6s3d">A replay-safe GET may make one additional Gateway to Orders attempt on the dashed line. Success returns Orders to Gateway to L4 LB to Client within the original remaining deadline.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">RESILIENCE · one end-to-end deadline</text>
-          <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="155" width="110" height="80" rx="12" class="box alt"/><text x="210" y="192" text-anchor="middle" class="label">L4 LB</text><text x="210" y="211" text-anchor="middle" class="sub">transport</text>
-          <rect x="410" y="150" width="175" height="90" rx="12" class="box"/><text x="497.5" y="192" text-anchor="middle" class="label">Gateway</text><text x="497.5" y="211" text-anchor="middle" class="sub">deadline + budgets</text>
-          <rect x="770" y="150" width="150" height="90" rx="12" class="box ok"/><text x="845" y="192" text-anchor="middle" class="label">Orders</text><text x="845" y="211" text-anchor="middle" class="sub">bounded execution</text>
-          <path d="M70 186 L145 186" class="wire"/><polygon points="155,186 145,191 145,181" class="head"/><path d="M265 186 L400 186" class="wire"/><polygon points="410,186 400,191 400,181" class="head"/><text x="337" y="174" text-anchor="middle" class="tiny">remaining budget</text>
-          <rect x="410" y="62" width="180" height="20" rx="10" class="badge"/><text x="500" y="76" text-anchor="middle" class="badge-text">total budget 300 ms</text><text x="136" y="94" class="tiny">20 ms policy · 240 ms upstream · 40 ms reserve</text>
-          <path d="M585 182 L760 182" class="wire"/><polygon points="770,182 760,187 760,177" class="head"/><text x="680" y="170" text-anchor="middle" class="tiny">attempt ≤ 240 ms</text><path d="M770 208 L595 208" class="wire reply"/><polygon points="585,208 595,203 595,213" class="head reply"/><text x="680" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M410 204 L275 204" class="wire reply"/><polygon points="265,204 275,199 275,209" class="head reply"/><text x="337" y="222" text-anchor="middle" class="tiny">200</text><path d="M155 204 L80 204" class="wire reply"/><polygon points="70,204 80,199 80,209" class="head reply"/>
-          <g class="is-new">
-            <path d="M540 150 L540 134 Q540 126 548 126 L833 126 Q840 126 840 133 L840 140" class="wire"/><polygon points="840,150 835,140 845,140" class="head"/><text x="690" y="114" text-anchor="middle" class="tiny">retry: GET only · max 1</text>
-            <text x="136" y="274" class="clock">2 × 80 + 20 + 20 = 200 ms</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">本章只允许 GET/HEAD 最多增加一次尝试：2×80+20+20=200 ms，仍要服从实际剩余预算。图中的虚线表示第二次 GET 尝试，前提是请求体可重放、尚未向客户端发送响应，且第一次本地流已终止。非幂等 POST 不走这条路径。[6]</span> <span class="lang-en">This gateway allows at most one retry for GET/HEAD: 2×80+20+20=200 ms, still subject to remaining budget. The dashed line is a second GET attempt: a replayable body, no response started, and the first local stream terminated are required. Non-idempotent POST does not use it. [6]</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">第二次尝试还能花多少时间？</span><span class="lang-en">How much time is left for a retry?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 818 973" class="board" style="--drawing-width:818" role="img" aria-labelledby="d6s3t d6s3d">
+            <title id="d6s3t">第二次尝试还能花多少时间？ / How much time is left for a retry?</title>
+            <desc id="d6s3d">可重放的 GET/HEAD 在第一次本地流终止、未开始响应且预算许可时才可额外尝试一次。两次尝试共享初始截止时间；成功结果经网关和 L4 返回。 Only a replay-safe GET/HEAD may get one extra attempt after the first local stream ends, before response start and within all budgets. A successful retry uses the original deadline and returns via Gateway and L4.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d6s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d6s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">本章只允许 GET/HEAD 最多增加一次尝试：2×80+20+20=200 ms，仍要服从实际剩余预算。图中的虚线表示第二次 GET 尝试，前提是请求体可重放、尚未向客户端发送响应，且第一次本地流已终止。非幂等 POST 不走这条路径。[6]<small class="gw-key">灰紫短虚线是有条件的额外尝试；铜色虚线是响应。</small></span> <span class="lang-en">This gateway allows at most one retry for GET/HEAD: 2×80+20+20=200 ms, still subject to remaining budget. The dashed line is a second GET attempt: a replayable body, no response started, and the first local stream terminated are required. Non-idempotent POST does not use it. [6]<small class="gw-key">Short gray dashes: conditional retry. Copper dashes: response.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s4t d6s4d">
-          <title id="d6s4t">Health state and resource limits are distinct</title>
-          <desc id="d6s4d">The request path remains. Gateway owns an optional health state: Closed to Open on errors, Open to Half-open after 5 s with one probe per instance, Half-open to Closed after successful probe, and Half-open to Open on probe failure. Four instances admit at most four probes.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">RESILIENCE · one end-to-end deadline</text>
-          <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="155" width="110" height="80" rx="12" class="box alt"/><text x="210" y="192" text-anchor="middle" class="label">L4 LB</text><text x="210" y="211" text-anchor="middle" class="sub">transport</text>
-          <rect x="410" y="150" width="175" height="90" rx="12" class="box"/><text x="497.5" y="192" text-anchor="middle" class="label">Gateway</text><text x="497.5" y="211" text-anchor="middle" class="sub">deadline + budgets</text>
-          <rect x="770" y="150" width="150" height="90" rx="12" class="box ok"/><text x="845" y="192" text-anchor="middle" class="label">Orders</text><text x="845" y="211" text-anchor="middle" class="sub">bounded execution</text>
-          <path d="M70 186 L145 186" class="wire"/><polygon points="155,186 145,191 145,181" class="head"/><path d="M265 186 L400 186" class="wire"/><polygon points="410,186 400,191 400,181" class="head"/><text x="337" y="174" text-anchor="middle" class="tiny">remaining budget</text>
-          <rect x="410" y="62" width="180" height="20" rx="10" class="badge"/><text x="500" y="76" text-anchor="middle" class="badge-text">total budget 300 ms</text><text x="136" y="94" class="tiny">20 ms policy · 240 ms upstream · 40 ms reserve</text>
-          <path d="M585 182 L760 182" class="wire"/><polygon points="770,182 760,187 760,177" class="head"/><text x="680" y="170" text-anchor="middle" class="tiny">attempt ≤ 240 ms</text><path d="M770 208 L595 208" class="wire reply"/><polygon points="585,208 595,203 595,213" class="head reply"/><text x="680" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M410 204 L275 204" class="wire reply"/><polygon points="265,204 275,199 275,209" class="head reply"/><text x="337" y="222" text-anchor="middle" class="tiny">200</text><path d="M155 204 L80 204" class="wire reply"/><polygon points="70,204 80,199 80,209" class="head reply"/>
-          <path d="M540 150 L540 134 Q540 126 548 126 L833 126 Q840 126 840 133 L840 140" class="wire"/><polygon points="840,150 835,140 845,140" class="head"/><text x="690" y="114" text-anchor="middle" class="tiny">retry: GET only · max 1</text>
-          <text x="136" y="274" class="clock">2 × 80 + 20 + 20 = 200 ms</text>
-          <g class="is-new">
-            <rect x="410" y="290" width="130" height="50" rx="12" class="box"/><text x="475" y="312" text-anchor="middle" class="label">Closed</text><text x="475" y="331" text-anchor="middle" class="sub">ordinary calls</text>
-            <rect x="605" y="290" width="125" height="50" rx="12" class="box bad"/><text x="667.5" y="312" text-anchor="middle" class="label">Open</text><text x="667.5" y="331" text-anchor="middle" class="sub">fail fast</text>
-            <rect x="790" y="290" width="140" height="50" rx="12" class="box"/><text x="860" y="312" text-anchor="middle" class="label">Half-open</text><text x="860" y="331" text-anchor="middle" class="sub">1 probe / instance</text>
-            <path d="M475 240 L475 280" class="wire"/><polygon points="475,290 470,280 480,280" class="head"/><text x="487" y="277" class="tiny">health policy</text><path d="M540 315 L595 315" class="wire"/><polygon points="605,315 595,320 595,310" class="head"/><text x="572" y="303" text-anchor="middle" class="tiny">errors</text><path d="M730 315 L780 315" class="wire"/><polygon points="790,315 780,320 780,310" class="head"/><text x="759" y="303" text-anchor="middle" class="tiny">5 s</text><path d="M860 340 L860 357 Q860 365 852 365 L482.5 365 Q475 365 475 357.5 L475 350" class="wire reply"/><polygon points="475,340 480,350 470,350" class="head reply"/><text x="670" y="355" text-anchor="middle" class="tiny">probe success</text><path d="M860 290 L860 275 Q860 267 852 267 L676.5 267 Q670 267 670 273.5 L670 280" class="wire fail"/><polygon points="670,290 665,280 675,280" class="head fail"/><text x="765" y="259" text-anchor="middle" class="tiny">probe fails</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">网关还可以维护健康熔断状态：根据锁内观察到的终止样本统计失败，达到阈值后进入开路（Open），等待 5 秒，再允许每实例发一条探针，四台最多四条。探针成功回到 Closed，失败则回到 Open。这与连接数、并发、待处理请求和重试数量的资源上限是两种约束。[8]</span> <span class="lang-en">Add an optional health policy: threshold failures observed under the monitor open it, then after 5 s admit one probe per instance, at most four across the pool. Success closes it and failure reopens it. This differs from connection, concurrency, pending-work, and retry caps. [8]</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">熔断器怎样进入和离开半开？</span><span class="lang-en">How does the breaker enter and leave half-open?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 730 358" class="board gw-chart" style="--drawing-width:730" role="img" aria-labelledby="d6s4t d6s4d">
+            <title id="d6s4t">熔断器怎样进入和离开半开？ / How does the breaker enter and leave half-open?</title>
+            <desc id="d6s4d">Closed 的终止样本达到故障阈值才进入 Open；等待 5 秒后每实例只放一条半开探针。成功回 Closed，失败回 Open。每实例 800 条活动流是另外的资源上限。 Threshold failures in Closed open the breaker. After 5 s each instance admits one half-open probe; success closes it and failure reopens it. The separate resource cap is 800 active streams per instance.</desc>
+            <text x="365" y="34" class="gw-label" text-anchor="middle">探针成功 / Probe succeeds</text>
+            <path d="M600 96 V56 H108 V92" class="gw-line"/><polygon points="108,96 103,87 113,87" class="gw-arrow"/>
+            <rect x="30" y="96" width="156" height="74" rx="6" class="gw-sand"/>
+            <rect x="278" y="96" width="156" height="74" rx="6" class="gw-break"/>
+            <rect x="520" y="96" width="172" height="74" rx="6" class="gw-aux"/>
+            <text x="108" y="128" class="gw-label" text-anchor="middle">闭路 / Closed</text>
+            <text x="108" y="155" class="gw-small" text-anchor="middle">正常请求 / calls</text>
+            <text x="356" y="128" class="gw-label" text-anchor="middle">开路 / Open</text>
+            <text x="356" y="155" class="gw-small" text-anchor="middle">快速拒绝 / reject</text>
+            <text x="606" y="128" class="gw-label" text-anchor="middle">半开 / Half-open</text>
+            <text x="606" y="155" class="gw-small" text-anchor="middle">每台 1 探针</text>
+            <path d="M186 140 H272" class="gw-badline"/><polygon points="277,140 268,135 268,145" class="gw-arrow-bad"/>
+            <text x="232" y="113" class="gw-small" text-anchor="middle">阈值</text>
+            <text x="232" y="164" class="gw-small" text-anchor="middle">trip</text>
+            <path d="M434 140 H515" class="gw-line"/><polygon points="519,140 510,135 510,145" class="gw-arrow"/>
+            <text x="477" y="126" class="gw-small" text-anchor="middle">5 s</text>
+            <path d="M606 170 V218 H356 V175" class="gw-badline"/><polygon points="356,170 351,179 361,179" class="gw-arrow-bad"/>
+            <text x="485" y="248" class="gw-label" text-anchor="middle">探针失败 / Probe fails</text>
+            <text x="30" y="285" class="gw-small" text-anchor="start">开路阈值 / Trip: 10 s · ≥ 100 samples · ≥ 50% failures</text>
+            <text x="30" y="315" class="gw-small" text-anchor="start">半开 / Half-open: 1 probe per instance · 4 total</text>
+            <text x="30" y="345" class="gw-small" text-anchor="start">独立的资源上限 / Separate resource cap: 800 active streams per instance</text>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">网关还可以维护健康熔断状态：根据锁内观察到的终止样本统计失败，达到阈值后进入开路（Open），等待 5 秒，再允许每实例发一条探针，四台最多四条。探针成功回到 Closed，失败则回到 Open。这与连接数、并发、待处理请求和重试数量的资源上限是两种约束。[8]<small class="gw-key">箭头表示状态转换，不是网络消息；红色短虚线进入开路态。</small></span> <span class="lang-en">Add an optional health policy: threshold failures observed under the monitor open it, then after 5 s admit one probe per instance, at most four across the pool. Success closes it and failure reopens it. This differs from connection, concurrency, pending-work, and retry caps. [8]<small class="gw-key">Arrows are state transitions, not network messages; short red dashes lead to Open.</small></span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d6s5t d6s5d">
-          <title id="d6s5t">An open breaker stops new upstream work</title>
-          <desc id="d6s5d">While the health breaker is Open, the Orders request, reply and retry are muted. Gateway fails new requests with 503 to L4 LB to Client. After 5 s one probe per instance, at most four total, can transition Half-open to Closed on success or Open on failure.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="40" class="tiny">RESILIENCE · one end-to-end deadline</text>
-          <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-          <rect x="155" y="155" width="110" height="80" rx="12" class="box alt"/><text x="210" y="192" text-anchor="middle" class="label">L4 LB</text><text x="210" y="211" text-anchor="middle" class="sub">transport</text>
-          <rect x="410" y="150" width="175" height="90" rx="12" class="box"/><text x="497.5" y="192" text-anchor="middle" class="label">Gateway</text><text x="497.5" y="211" text-anchor="middle" class="sub">deadline + budgets</text>
-          <rect x="770" y="150" width="150" height="90" rx="12" class="box ok"/><text x="845" y="192" text-anchor="middle" class="label">Orders</text><text x="845" y="211" text-anchor="middle" class="sub">bounded execution</text>
-          <path d="M70 186 L145 186" class="wire"/><polygon points="155,186 145,191 145,181" class="head"/><path d="M265 186 L400 186" class="wire"/><polygon points="410,186 400,191 400,181" class="head"/><text x="337" y="174" text-anchor="middle" class="tiny">remaining budget</text>
-          <rect x="410" y="62" width="180" height="20" rx="10" class="badge"/><text x="500" y="76" text-anchor="middle" class="badge-text">total budget 300 ms</text><text x="136" y="94" class="tiny">20 ms policy · 240 ms upstream · 40 ms reserve</text>
-          <path d="M585 182 L760 182" class="wire muted"/><polygon points="770,182 760,187 760,177" class="head muted"/><text x="680" y="170" text-anchor="middle" class="tiny">attempt ≤ 240 ms</text><path d="M770 208 L595 208" class="wire reply muted"/><polygon points="585,208 595,203 595,213" class="head reply muted"/><text x="680" y="226" text-anchor="middle" class="tiny">muted</text>
-          <path d="M540 150 L540 134 Q540 126 548 126 L833 126 Q840 126 840 133 L840 140" class="wire muted"/><polygon points="840,150 835,140 845,140" class="head muted"/><text x="690" y="114" text-anchor="middle" class="tiny">retry: GET only · max 1</text>
-          <rect x="410" y="290" width="130" height="50" rx="12" class="box"/><text x="475" y="312" text-anchor="middle" class="label">Closed</text><text x="475" y="331" text-anchor="middle" class="sub">ordinary calls</text>
-          <rect x="605" y="290" width="125" height="50" rx="12" class="box bad"/><text x="667.5" y="312" text-anchor="middle" class="label">Open</text><text x="667.5" y="331" text-anchor="middle" class="sub">fail fast</text>
-          <rect x="790" y="290" width="140" height="50" rx="12" class="box"/><text x="860" y="312" text-anchor="middle" class="label">Half-open</text><text x="860" y="331" text-anchor="middle" class="sub">1 probe / instance</text>
-          <path d="M475 240 L475 280" class="wire"/><polygon points="475,290 470,280 480,280" class="head"/><text x="487" y="277" class="tiny">health policy</text><path d="M540 315 L595 315" class="wire"/><polygon points="605,315 595,320 595,310" class="head"/><text x="572" y="303" text-anchor="middle" class="tiny">errors</text><path d="M730 315 L780 315" class="wire"/><polygon points="790,315 780,320 780,310" class="head"/><text x="759" y="303" text-anchor="middle" class="tiny">5 s</text><path d="M860 340 L860 357 Q860 365 852 365 L482.5 365 Q475 365 475 357.5 L475 350" class="wire reply"/><polygon points="475,340 480,350 470,350" class="head reply"/><text x="670" y="355" text-anchor="middle" class="tiny">probe success</text><path d="M860 290 L860 275 Q860 267 852 267 L676.5 267 Q670 267 670 273.5 L670 280" class="wire fail"/><polygon points="670,290 665,280 675,280" class="head fail"/><text x="765" y="259" text-anchor="middle" class="tiny">probe fails</text>
-          <g class="is-new">
-            <path d="M410 204 L275 204" class="wire fail"/><polygon points="265,204 275,199 275,209" class="head fail"/><text x="337" y="222" text-anchor="middle" class="tiny">503</text><path d="M155 204 L80 204" class="wire fail"/><polygon points="70,204 80,199 80,209" class="head fail"/>
-            <text x="136" y="260" class="clock">10,000/s × 0.24 s = 2,400</text><text x="136" y="283" class="tiny">retry credits: R ≤ O / 20; burst ≤ 500</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">完整故障图中，处于 Open 时，新请求由 Gateway 直接经 L4 LB 返回 503，不再发起业务调用或重试。慢路径在途量为 10,000/s×0.24s=2,400；累计重试满足 R≤原始准入 O/20。在每秒 1 万个原始请求下，10,500 次/秒只是稳态估算，此外还可能一次花掉最多 500 份积存信用。</span> <span class="lang-en">Complete failure picture: while Open, new requests fail at Gateway with 503 through L4 LB. Business calls and retries are muted. 10,000/s×0.24s=2,400 is slow-path in-flight work; cumulative retries R≤O/20. At 10,000 original QPS, 10,500/s is a steady-state estimate, with up to 500 accumulated retry credits of burst.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">开路时会产生新的下游重试吗？</span><span class="lang-en">Does an open breaker start a new upstream retry?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 616 556" class="board" style="--drawing-width:616" role="img" aria-labelledby="d6s5t d6s5d">
+            <title id="d6s5t">开路时会产生新的下游重试吗？ / Does an open breaker start a new upstream retry?</title>
+            <desc id="d6s5d">处于 Open 的网关直接经 L4 返回 503，不尝试也不重试 Orders。四个实例的半开探针上限与原请求累计重试信用、活动流资源上限分别约束不同风险。 An open gateway breaker returns 503 through L4, with no ordinary call or retry to Orders. Pool probe limits, cumulative retry credits and active-stream caps are separate constraints.</desc>
+            <image class="paper" href="../assets/diagrams/ch17/d6s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch17/d6s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">开路（Open）时，新请求由 Gateway 经 L4 LB 直接返回 503，不触发 Orders 调用或重试。按峰值估算，慢路径在途量为 10,000/s × 0.24 s = 2,400；累计重试须满足 R ≤ O/20。每秒 1 万次原始请求对应的 10,500 次/秒只是稳态估算，另可一次花掉最多 500 份积存信用。<small class="gw-key">红色短虚线表示拒绝或失败。</small></span> <span class="lang-en">While Open, Gateway returns 503 through L4 LB without an Orders call or retry. Slow-path in-flight work at peak is 10,000/s × 0.24 s = 2,400; cumulative retries satisfy R ≤ O/20. With 10,000 original requests/s, 10,500/s is a steady-state estimate; up to 500 accumulated credits may also be spent in a burst.<small class="gw-key">Short red dashes mark rejection or failure.</small></span></figcaption>
       </div>
     </figure><h3><span class="lang-zh">实现 3：截止时间不重算，重放请求须满足条件</span><span class="lang-en">Implementation 3: fixed expiry and conditional replay</span></h3><div class="bilingual"><div class="lang-zh"><p>网关收包时，用本地单调时钟建立截止时间 <code>end=received+300</code>。策略处理结束后，再固定 <code>upstreamEnd=min(now+240,end−40)</code>。连接、排队、读取响应、重试和退避都消耗同一个窗口，不能每一层重新给足 300 ms。下面的 Java 17 代码是完整源码的<strong>教学节选</strong>，不是 HTTP 客户端。可查阅<a href="../examples/ch17/GatewayPolicy.java">完整源码</a>和<a href="../examples/ch17/README.md">运行/适配器契约</a>。</p><p>单调时钟的绝对截止值只能在同一时钟域内比较，<strong>不能把一台机器的 nanoTime 传到另一台机器比较</strong>。[12] 跨机可以传递受保护的剩余时长，由下游在接收时建立本地截止时间，并扣除已知的传输和排队上界。如果 UTC 时钟误差界受到持续监测，也可以传递经过认证的 UTC 截止时间，并保守扣减误差。没有这些边界时，只能承诺网关在总截止时间停止等待，下游可能更晚结束；取消不能撤销已经提交的事务。</p></div><div class="lang-en"><p>At receipt establish <code>end=received+300</code> using a local monotonic clock. After policy, pin <code>upstreamEnd=min(now+240,end−40)</code>. Connections, queueing, response reads, retries and backoff share that window. This Java 17 <strong>teaching excerpt</strong> is from the <a href="../examples/ch17/GatewayPolicy.java">complete runnable core</a>; it is not an HTTP client. See <a href="../examples/ch17/README.md">execution and adapter contracts</a>.</p><p>Compare absolute monotonic stop values only within one clock domain; <strong>never compare nanoTime across hosts</strong>. [12] Send protected remaining duration; the receiver creates a local deadline and subtracts a known transmission/queueing bound. With monitored UTC error bounds, an authenticated UTC expiry can also be reduced conservatively for skew. Without such bounds only Gateway's own stop-waiting deadline is guaranteed; downstream may finish later. Cancellation cannot undo a committed transaction.</p></div></div><pre data-language="Java 17 · deadline and replay gate" data-kind="teaching" data-source="GatewayPolicy.java#deadline"><code>record Deadline(long endMs, long upstreamEndMs) {
     static Deadline afterPolicy(long receivedMs, long nowMs) {
