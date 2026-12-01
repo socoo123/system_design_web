@@ -16,7 +16,7 @@ for(const width of [1440,768,390,320])for(const theme of ['parchment','dracula']
   const deck=page.locator('.deck').nth(d);await deck.locator('.dot').last().click();
   if(width===390&&(d===0||d===4)&&locale==='zh'){
    await deck.scrollIntoViewIfNeeded();await page.screenshot({path:`docs/reviews/screenshots/ch04/page-${width}-${theme}-d${d+1}.png`});
-   await deck.locator('.slide.is-on').evaluate(e=>e.scrollLeft=e.scrollWidth);
+   await deck.locator('.slide.is-on .plot').evaluate(e=>e.scrollLeft=e.scrollWidth);
    await page.screenshot({path:`docs/reviews/screenshots/ch04/page-${width}-${theme}-d${d+1}-right.png`});
   }
  }

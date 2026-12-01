@@ -6,7 +6,23 @@
   <title>Ch04 · 设计限流器</title>
   <link rel="icon" href="../favicon.ico" sizes="48x48">
   <link rel="stylesheet" href="../assets/css/style.css">
-  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261120-3">
+  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261201">
+  <style>
+    /* These two plots encode time and quantities, not component roles. */
+    #ch04 .metric text { fill: rgb(var(--fg)); font: 21px var(--sans); }
+    #ch04 .metric .key-number { font-weight: 700; }
+    #ch04 .metric .guide { stroke: #968371; stroke-opacity: .36; stroke-dasharray: 4 6; }
+    #ch04 .metric .axis { fill: none; stroke: #968371; stroke-width: 2; }
+    #ch04 .metric .balance, #ch04 .metric .spend, #ch04 .metric .interval { fill: none; stroke-width: 4; }
+    #ch04 .metric .balance { stroke: #819fbd; }
+    #ch04 .metric .spend { stroke: #c07850; stroke-dasharray: 7 3; }
+    #ch04 .metric .point { fill: #3d6083; stroke: #819fbd; stroke-width: 2; }
+    #ch04 .metric .candidate { fill: #a44722; stroke: #c07850; stroke-width: 2; }
+    #ch04 .metric .old-window { fill: #c9ad813f; stroke: #968371; }
+    #ch04 .metric .new-window { fill: #9f9cb736; stroke: #858396; }
+    #ch04 .metric .interval { stroke: #819fbd; }
+    #ch04 .metric .excluded { fill: rgb(var(--bg-inset)); stroke: #819fbd; stroke-width: 3; }
+  </style>
   <script src="../assets/js/boot.js"></script>
 </head>
 <body>
@@ -43,278 +59,347 @@
 <tr><td><span class="lang-zh">A7 · 过期与时钟</span><span class="lang-en">A7 · Expiry and clock</span></td><td><span class="lang-zh">手算桶 TTL 为 120 秒，再加上时钟回拨后需追平的时间；不提前驱逐、不丢状态</span><span class="lang-en">Example TTL=120 s + rollback lag; no early eviction or state loss</span></td><td><span class="lang-zh">从空到满需 B/r=60 秒；回拨时保留原计时位置，向前跳时和切主另行处理</span><span class="lang-en">B/r=60 s; clamp rollback; handle clock jumps and failover separately</span></td></tr>
 <tr><td><span class="lang-zh">A8 · 对比演算</span><span class="lang-en">A8 · Comparison examples</span></td><td><span class="lang-zh">并发演示中补充量为 0；加权计数例使用 P=5、C=3、f=0.3</span><span class="lang-en">Race has zero refill; weighted example P=5, C=3, f=0.3</span></td><td><span class="lang-zh">故障例假设丢失 2 次扣减；全球额度例按 60/40 分配</span><span class="lang-en">Failure example loses 2 debits; global split is 60/40</span></td></tr></tbody></table><div class="bilingual"><div class="lang-zh"><p>先按十进制单位计算状态大小：1,000,000×200 B=200 MB，主状态加一份副本约为 400 MB。每桶 200 B 只是键和对象开销的暂定预算，实际编码、内存碎片、过期索引、进程和复制缓冲的开销还要测量。再算判定量：每次请求只查一个桶，每秒就要判定 10,000 次；若分别检查用户桶和租户桶，最多需要 20,000 次。把两个桶放到同一槽并用脚本合并后，仍是每秒 10,000 次调用，但每次调用要做更多工作。</p></div><div class="lang-en"><p>In decimal units, 1,000,000×200 B=200 MB, or about 400 MB with one replica. The per-bucket allowance is provisional; measure encoding, fragmentation, expiry metadata, process space, and replication buffers. One bucket per request means 10,000 decisions/s; separate user and tenant checks can require 20,000/s. A same-slot script keeps 10,000 calls but performs more work.</p></div></div><div class="bilingual"><div class="lang-zh"><p>判定 p99 为 2 ms、等待不超过 5 ms，目前都是待验证的目标。按上述假设，内存大小尚未迫使我们分片，但热点键和尾延迟可能更早成为瓶颈。是否能达到目标，要用真实的键分布和脚本压测，不能仅凭选用了哪种产品来判断。</p></div><div class="lang-en"><p>The 2 ms p99 and 5 ms deadline are targets to validate. Memory has not yet forced sharding under these assumptions; hot keys and tail latency may constrain the design first. Test the actual key distribution and script.</p></div></div></details></section>
 
-<section><h2><span class="lang-zh">请求路径：网关先判定，再转发业务请求</span><span class="lang-en">Request path: decide before forwarding</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>Redis 只保存和检查额度，不转发业务请求。</strong> 第 3 帧展示获准请求的完整往返，第 4 帧加入返回 429 的拒绝分支，第 5 帧再把规则刷新放到请求路径之外。最后一帧可以作为本章的架构总览。</p></div><div class="lang-en"><p><strong>Redis stores quota; it does not forward business traffic.</strong> Frame 3 completes the normal loop, frame 4 adds 429, and frame 5 moves policy refresh off the request path. The final frame serves as the architecture overview.</p></div></div><figure class="deck">
+<section><h2><span class="lang-zh">请求路径：网关先判定，再转发业务请求</span><span class="lang-en">Request path: decide before forwarding</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>Redis 只保存和检查额度，不转发业务请求。</strong> 第 3 帧展示获准请求的完整往返，第 4 帧加入返回 429 的拒绝分支，第 5 帧再把规则刷新放到请求路径之外。时序图从上往下读：实线是请求，铜橙虚线是正常返回，短虚线标出拒绝。最后一帧是架构总览，不表示消息次序。</p></div><div class="lang-en"><p><strong>Redis stores quota; it does not forward business traffic.</strong> Frame 3 completes the normal loop, frame 4 adds 429, and frame 5 moves policy refresh off the request path. Read time downward: solid arrows are calls, copper dashed arrows are normal replies, and short-dashed arrows mark denials. The final frame shows dependencies, not message order.</p></div></div><figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s1t d1s1d">
-          <title id="d1s1t">Start at the trusted gateway</title>
-          <desc id="d1s1d">Client sends GET /items to Gateway. Authentication derives the quota identity; forwarding has not yet been added.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">RATE LIMITER · one region</text>
-            <circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text>
-            <rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">authenticate + decide</text>
-            <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">GET /items</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">网关用谁的身份建键？</span><span class="lang-en">Whose identity defines the key?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 526 429" class="board" style="--drawing-width:526" role="img" aria-labelledby="d1s1t d1s1d">
+            <title id="d1s1t">网关用谁的身份建键？ / Whose identity defines the key?</title>
+            <desc id="d1s1d">网关接收 GET /items，用已认证用户与路由模板建键，尚未转发请求。 The gateway derives the key from the verified user and route template, not the client’s claim. It has not forwarded the request.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d1s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d1s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">请求先到网关。网关根据已验证的身份和路由模板生成配额键，不能采用客户端自报的 user_id。此时业务请求还没有获准进入服务。</span><span class="lang-en">First establish the trusted ingress: derive the quota key from verified identity and a route template, not a client-supplied user_id. No business request has been admitted yet.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s2t d1s2d">
-          <title id="d1s2t">Ask Redis for one atomic decision</title>
-          <desc id="d1s2d">Gateway checks and debits Redis. Redis returns allow or deny to Gateway; Redis never forwards business traffic.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">RATE LIMITER · one region</text>
-          <circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">authenticate + decide</text>
-          <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">GET /items</text>
-          <g class="is-new">
-            <path d="M440 277 V334 A80 12 0 0 0 600 334 V277" class="store"/><ellipse cx="520" cy="277" rx="80" ry="12" class="store"/><text x="520" y="311" text-anchor="middle" class="label">Redis</text><text x="520" y="334" text-anchor="middle" class="sub">tokens + timestamp</text>
-            <path d="M310 240 L310 292 Q310 300 318 300 L430 300" class="wire"/><polygon points="440,300 430,305 430,295" class="head"/><text x="375" y="290" text-anchor="middle" class="tiny">check + debit</text>
-            <path d="M440 324 L278 324 Q270 324 270 316 L270 250" class="wire reply"/><polygon points="270,240 275,250 265,250" class="head reply"/><text x="366" y="343" text-anchor="middle" class="tiny">allow / deny</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">配额判定返回给谁？</span><span class="lang-en">Who receives the quota decision?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 670 479" class="board" style="--drawing-width:670" role="img" aria-labelledby="d1s2t d1s2d">
+            <title id="d1s2t">配额判定返回给谁？ / Who receives the quota decision?</title>
+            <desc id="d1s2d">网关请求 Redis 原子检查并按需扣减；Redis 只把允许或拒绝的结果返回网关。 The gateway asks Redis for an atomic check and conditional debit. Only the decision comes back to the gateway.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d1s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d1s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">加入共享 Redis 后，所有网关都在这里检查同一份配额状态。每次请求发起一次原子判定，Redis 返回结果，再由网关决定是否转发业务请求。</span><span class="lang-en">Shared Redis holds quota state. One request needs one atomic decision. Redis returns that decision; Gateway remains responsible for forwarding.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s3t d1s3d">
-          <title id="d1s3t">Only an allowed request reaches Service</title>
-          <desc id="d1s3d">On allow, Gateway forwards to Service. Service returns 200 to Gateway, then Gateway returns 200 to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">RATE LIMITER · one region</text>
-          <circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">authenticate + decide</text>
-          <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">GET /items</text>
-          <path d="M440 277 V334 A80 12 0 0 0 600 334 V277" class="store"/><ellipse cx="520" cy="277" rx="80" ry="12" class="store"/><text x="520" y="311" text-anchor="middle" class="label">Redis</text><text x="520" y="334" text-anchor="middle" class="sub">tokens + timestamp</text>
-          <path d="M310 240 L310 292 Q310 300 318 300 L430 300" class="wire"/><polygon points="440,300 430,305 430,295" class="head"/><text x="375" y="290" text-anchor="middle" class="tiny">check + debit</text>
-          <path d="M440 324 L278 324 Q270 324 270 316 L270 250" class="wire reply"/><polygon points="270,240 275,250 265,250" class="head reply"/><text x="366" y="343" text-anchor="middle" class="tiny">allow / deny</text>
-          <g class="is-new">
-            <rect x="740" y="160" width="160" height="80" rx="12" class="box"/><text x="820" y="197" text-anchor="middle" class="label">Service</text><text x="820" y="216" text-anchor="middle" class="sub">admitted work only</text>
-            <path d="M400 191 L730 191" class="wire"/><polygon points="740,191 730,196 730,186" class="head"/><text x="570" y="182" text-anchor="middle" class="tiny">allow: forward</text>
-            <path d="M740 209 L410 209" class="wire reply"/><polygon points="400,209 410,204 410,214" class="head reply"/><text x="570" y="229" text-anchor="middle" class="tiny">200</text><path d="M220 209 L81 209" class="wire reply"/><polygon points="71,209 81,204 81,214" class="head reply"/><text x="177" y="229" text-anchor="middle" class="tiny">200</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">获准后，200 怎样返回？</span><span class="lang-en">How does a 200 return?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 888 757" class="board" style="--drawing-width:888" role="img" aria-labelledby="d1s3t d1s3d">
+            <title id="d1s3t">获准后，200 怎样返回？ / How does a 200 return?</title>
+            <desc id="d1s3d">Redis 返回允许后，网关才调用服务。200 经网关返回客户端，不经过 Redis。 Only after Redis allows the request does the gateway call the service. The 200 goes back through the gateway, not Redis.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d1s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d1s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">只有判定允许后，网关才把请求转发给业务服务。成功响应沿 Service → Gateway → Client 逐跳返回，业务请求和响应都不经 Redis 转发。</span><span class="lang-en">Only allow adds the business path. The 200 returns Service → Gateway → Client, never Redis → Service.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s4t d1s4d">
-          <title id="d1s4t">Reject at Gateway</title>
-          <desc id="d1s4d">Redis returns deny through the existing decision path. Gateway returns 429 to Client without calling Service. The red branch and green branch are alternatives.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">RATE LIMITER · one region</text>
-          <circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">authenticate + decide</text>
-          <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">GET /items</text>
-          <path d="M440 277 V334 A80 12 0 0 0 600 334 V277" class="store"/><ellipse cx="520" cy="277" rx="80" ry="12" class="store"/><text x="520" y="311" text-anchor="middle" class="label">Redis</text><text x="520" y="334" text-anchor="middle" class="sub">tokens + timestamp</text>
-          <path d="M310 240 L310 292 Q310 300 318 300 L430 300" class="wire"/><polygon points="440,300 430,305 430,295" class="head"/><text x="375" y="290" text-anchor="middle" class="tiny">check + debit</text>
-          <path d="M440 324 L278 324 Q270 324 270 316 L270 250" class="wire reply"/><polygon points="270,240 275,250 265,250" class="head reply"/><text x="366" y="343" text-anchor="middle" class="tiny">allow / deny</text>
-          <rect x="740" y="160" width="160" height="80" rx="12" class="box"/><text x="820" y="197" text-anchor="middle" class="label">Service</text><text x="820" y="216" text-anchor="middle" class="sub">admitted work only</text>
-          <path d="M400 191 L730 191" class="wire"/><polygon points="740,191 730,196 730,186" class="head"/><text x="570" y="182" text-anchor="middle" class="tiny">allow: forward</text>
-          <path d="M740 209 L410 209" class="wire reply"/><polygon points="400,209 410,204 410,214" class="head reply"/><text x="570" y="229" text-anchor="middle" class="tiny">200</text><path d="M220 209 L81 209" class="wire reply"/><polygon points="71,209 81,204 81,214" class="head reply"/><text x="177" y="229" text-anchor="middle" class="tiny">200</text>
-          <g class="is-new">
-            <path d="M240 160 L240 128 Q240 120 232 120 L98 120 Q90 120 90 128 L90 186.5 Q90 191 85.5 191 L81 191" class="wire fail"/><polygon points="71,191 81,186 81,196" class="head fail"/><text x="180" y="103" text-anchor="middle" class="tiny">deny: 429</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">如果额度不足，网关直接向客户端返回 429，不调用业务服务。红色拒绝分支和绿色放行分支是两种互斥结果，被拒绝的请求不会再触发下游查询。</span><span class="lang-en">A deny ends business processing at Gateway and returns 429. Red and green branches are alternatives; denied requests do not consume a downstream query.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">额度不足时，谁返回 429？</span><span class="lang-en">Who returns the 429?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 670 565" class="board" style="--drawing-width:670" role="img" aria-labelledby="d1s4t d1s4d">
+            <title id="d1s4t">额度不足时，谁返回 429？ / Who returns the 429?</title>
+            <desc id="d1s4d">Redis 确认额度不足。与上一帧的获准请求不同，网关直接返回 429，不调用服务。 Redis confirms insufficient quota. Unlike the previous allowed request, this one ends at the gateway with 429; the service is not called.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d1s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d1s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">如果额度不足，网关直接向客户端返回 429，不调用业务服务。短虚线标出拒绝结果。与上一帧的获准请求不同，本次不会触发下游查询。</span><span class="lang-en">A deny ends business processing at Gateway and returns 429. Short-dashed arrows mark the denial. Unlike the allowed request in the previous frame, this one never triggers a downstream query.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s5t d1s5d">
-          <title id="d1s5t">Keep policy updates off the request path</title>
-          <desc id="d1s5d">Policy refreshes Gateway asynchronously. Gateway uses the cached version to check Redis; allow reaches Service and returns hop by hop, while deny returns 429.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">RATE LIMITER · one region</text>
-          <circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">authenticate + decide</text>
-          <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">GET /items</text>
-          <path d="M440 277 V334 A80 12 0 0 0 600 334 V277" class="store"/><ellipse cx="520" cy="277" rx="80" ry="12" class="store"/><text x="520" y="311" text-anchor="middle" class="label">Redis</text><text x="520" y="334" text-anchor="middle" class="sub">tokens + timestamp</text>
-          <path d="M310 240 L310 292 Q310 300 318 300 L430 300" class="wire"/><polygon points="440,300 430,305 430,295" class="head"/><text x="375" y="290" text-anchor="middle" class="tiny">check + debit</text>
-          <path d="M440 324 L278 324 Q270 324 270 316 L270 250" class="wire reply"/><polygon points="270,240 275,250 265,250" class="head reply"/><text x="366" y="343" text-anchor="middle" class="tiny">allow / deny</text>
-          <rect x="740" y="160" width="160" height="80" rx="12" class="box"/><text x="820" y="197" text-anchor="middle" class="label">Service</text><text x="820" y="216" text-anchor="middle" class="sub">admitted work only</text>
-          <path d="M400 191 L730 191" class="wire"/><polygon points="740,191 730,196 730,186" class="head"/><text x="570" y="182" text-anchor="middle" class="tiny">allow: forward</text>
-          <path d="M740 209 L410 209" class="wire reply"/><polygon points="400,209 410,204 410,214" class="head reply"/><text x="570" y="229" text-anchor="middle" class="tiny">200</text><path d="M220 209 L81 209" class="wire reply"/><polygon points="71,209 81,204 81,214" class="head reply"/><text x="177" y="229" text-anchor="middle" class="tiny">200</text>
-          <path d="M240 160 L240 128 Q240 120 232 120 L98 120 Q90 120 90 128 L90 186.5 Q90 191 85.5 191 L81 191" class="wire fail"/><polygon points="71,191 81,186 81,196" class="head fail"/><text x="180" y="103" text-anchor="middle" class="tiny">deny: 429</text>
-          <g class="is-new">
-            <rect x="580" y="58" width="170" height="62" rx="12" class="box"/><text x="665" y="86" text-anchor="middle" class="label">Policy</text><text x="665" y="105" text-anchor="middle" class="sub">versioned rules</text><path d="M580 88 L318 88 Q310 88 310 96 L310 150" class="wire async"/><polygon points="310,160 305,150 315,150" class="head async"/><text x="432" y="78" text-anchor="middle" class="tiny">refresh off request path</text>
-            <text x="620" y="363" text-anchor="middle" class="clock">10,000 arrivals/s != 10,000 admitted/s</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">规则刷新不在同步请求链路中。入口每秒到达 10,000 次请求，决定的是限流器要承受的负载，不是业务服务获准执行的请求数；用户间的公平性与服务总容量仍需分别保护。</span><span class="lang-en">Policy refresh is outside the synchronous path. 10,000 arrivals/s sizes the limiter, not admitted Service work; user fairness and aggregate capacity need separate protection.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">规则刷新在哪条路径上？</span><span class="lang-en">Where does a policy update go?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1104 264" class="board" style="--drawing-width:1104" role="img" aria-labelledby="d1s5t d1s5d">
+            <title id="d1s5t">规则刷新在哪条路径上？ / Where does a policy update go?</title>
+            <desc id="d1s5d">虚线将版本化规则异步送到网关。实线是同步依赖：网关查 Redis，获准才转发到服务。每秒 10,000 次到达不等于每秒 10,000 次获准。 Dashed: the gateway receives versioned rules asynchronously. Solid: it checks Redis and calls the service only on allow. 10,000 arrivals/s is not 10,000 admissions/s.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d1s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d1s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">图中实线是同步依赖，标有“异步刷新”的虚线只分发规则。200 经网关返回；确认超额时，429 在网关返回。入口每秒到达 10,000 次请求，决定的是限流器要承受的负载，不是业务服务获准执行的请求数；用户间的公平性与服务总容量仍需分别保护。</span><span class="lang-en">Solid arrows are synchronous dependencies; only the dashed rule refresh is asynchronous. The 200 comes back through the gateway; a confirmed denial returns 429 there. 10,000 arrivals/s sizes the limiter, not admitted Service work; user fairness and aggregate capacity need separate protection.</span></figcaption>
       </div>
     </figure><h3><span class="lang-zh">配额键怎样生成，规则怎样送到网关</span><span class="lang-en">Quota keys and policy snapshots</span></h3><div class="bilingual"><div class="lang-zh"><p>网关验证身份后，把具体 URL 归一化为路由模板，再生成配额键，例如 <code>rl:{tenant42:user9}:items</code>。只有 Redis 返回允许，网关才调用业务服务；成功响应沿 Service → Gateway → Client 返回。验证身份之前，可以按可信来源 IP 做粗粒度防护；验证之后，再按用户分配额度。不能直接信任任意 <code>X-Forwarded-For</code>、客户端自报的 user_id，或把带随机参数的原始 URL 当作路由标识。</p></div><div class="lang-en"><p>Gateway authenticates and normalizes the route to build <code>rl:{tenant42:user9}:items</code>. Only allow reaches Service; 200 returns Service → Gateway → Client. Before authentication, a trusted source IP can provide coarse protection; afterward use user identity for fairness. Do not trust arbitrary <code>X-Forwarded-For</code>, client-supplied user IDs, or raw URLs with random parameters.</p></div></div><div class="bilingual"><div class="lang-zh"><p>规则服务（Policy）向网关推送带版本号的规则，网关在本地保存快照。配置短暂不可用时，继续使用最后一个有效版本并监控它有多久未更新，避免让每次请求都同步依赖配置服务。本例把限流放在网关，是为了复用已有入口能力；按实际工作量或并发数限流，也可以放在服务内部。客户端自行降速可以被绕过，因此不能单独承担配额执行。</p></div><div class="lang-en"><p>Policy supplies versioned local snapshots to Gateway. During a short configuration outage, retain the last valid version and monitor its age instead of adding a synchronous dependency to each request. Gateway reuses ingress infrastructure; work-based or concurrency limits may belong inside a service. Client throttling is bypassable and cannot enforce the contract alone.</p></div></div><details><summary><span class="lang-zh">规则更新与多个桶的扣减怎样保持一致</span><span class="lang-en">Policy changes and multi-bucket debit</span></summary><div class="bilingual"><div class="lang-zh"><p>下面的代码固定使用规则 v1；发现版本不符就返回错误，不能自动新建一个满桶。降低桶深 B 时，要把剩余额度压到新上限以内；改变补充速率 r 时，要明确新速率从何时生效，不能用它重算此前经过的全部时间。如果直接更换带版本号的键，就会额外发出一桶突发额度。即使把同一用户固定路由到同一实例，重启或迁移时仍可能丢失原有配额状态。</p></div><div class="lang-en"><p>The code below fixes policy v1 and rejects version mismatches instead of creating a new full bucket. Lower B clamps credit; changing r requires a transition time rather than applying the new rate retroactively. A versioned key alone grants another full burst. Sticky routing does not preserve credit through restarts or ownership migration.</p></div></div><div class="bilingual"><div class="lang-zh"><p>如果用户桶和租户桶必须一起扣减，或者一起不扣，就要用一个原子操作覆盖两份状态的读取、判断和写入。Redis Cluster 可以用 hash tag 让相关键落到同一槽，但这也可能让热点集中。若跨槽分别扣减，可能出现只扣了一边、实际却未放行的保守多扣；要退还这部分额度，还需要处理并发和重试的协议。<a href="#ref-5">[5]</a></p></div><div class="lang-en"><p>All-or-nothing user and tenant debit must share one operation covering both states. Redis Cluster hash tags can colocate keys but may concentrate hot traffic. Separate cross-slot debits can conservatively overcharge; refunds need their own concurrency and retry protocol. <a href="#ref-5">[5]</a></p></div></div></details></section>
 
-<section><h2><span class="lang-zh">机制一：先补充令牌，再检查和扣减</span><span class="lang-en">Mechanism 1: refill, test, and debit</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>补充速率 r 限制长期用量，桶深 B 限制最多能积攒多少突发额度。</strong> 在计时可靠、状态保留且不重复初始化的前提下，任意长度为 T 的区间内，获准请求的总成本不超过 <code>B+rT</code>。因此，本例一分钟的上界是 4+4=8，并不保证“任意一分钟最多四次”。<a href="#ref-1">[1]</a></p></div><div class="lang-en"><p><strong>r bounds sustained rate; B bounds accumulated burst credit.</strong> With reliable time, retained state, and no repeated initialization, admitted cost over interval T is bounded by <code>B+rT</code>. Here the one-minute bound is 4+4=8, not a strict four requests in every rolling minute. <a href="#ref-1">[1]</a></p></div></div><figure class="deck">
+<section><h2><span class="lang-zh">机制一：先补充令牌，再检查和扣减</span><span class="lang-en">Mechanism 1: refill, test, and debit</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>补充速率 r 限制长期用量，桶深 B 限制最多能积攒多少突发额度。</strong> 在计时可靠、状态保留且不重复初始化的前提下，任意长度为 T 的区间内，获准请求的总成本不超过 <code>B+rT</code>。因此，本例一分钟的上界是 4+4=8，并不保证“任意一分钟最多四次”。<a href="#ref-1">[1]</a></p></div><div class="lang-en"><p><strong>r bounds sustained rate; B bounds accumulated burst credit.</strong> With reliable time, retained state, and no repeated initialization, admitted cost over interval T is bounded by <code>B+rT</code>. Here the one-minute bound is 4+4=8, not a strict four requests in every rolling minute. <a href="#ref-1">[1]</a></p></div></div><figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s1t d2s1d">
-          <title id="d2s1t">A full bucket at time zero</title>
-          <desc id="d2s1d">Initial bucket state is four tokens at t=0. Capacity is four, refill rate is one token every fifteen seconds, and each request costs one.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="25" y="25" width="910" height="350" rx="18" class="boundary"/>
-            <text x="48" y="52" class="tiny">TOKEN BUCKET · B = 4, r = 1/15 token/s, cost = 1</text>
-            <rect x="65" y="152" width="170" height="84" rx="12" class="box"/><text x="150" y="191" text-anchor="middle" class="label">t = 0 s</text><text x="150" y="210" text-anchor="middle" class="sub">tokens = 4</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">先看同一个桶随时间的变化：初始满桶，容量 B=4，补充速率 r=4/60=1/15 个令牌/秒，每次请求消耗 cost=1。这些都是本例的教学假设。</span><span class="lang-en">B=4, r=4/60=1/15 token/s, cost=1. These are successive states of one bucket, using teaching assumptions.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">满桶从 4 开始</span><span class="lang-en">Start with four tokens</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d2s1t d2s1d">
+            <title id="d2s1t">满桶从 4 开始 / Start with four tokens</title>
+            <desc id="d2s1d">纵轴是令牌余额，横轴是秒。容量 4，连续补充速率 1/15 个/秒，每次成本 1；t=0 时满桶。 The axes show tokens versus seconds. Capacity is 4, refill is 1/15 token/s, and cost is 1. The bucket starts full at t=0.</desc>
+            <text x="18" y="32" class="key-number">余额 / Tokens</text>
+            <text x="742" y="32" text-anchor="end">B = 4   ·   r = 1/15 token/s   ·   cost = 1</text>
+            <path d="M78 244H716" class="guide"/>
+            <text x="63" y="251" text-anchor="end">0</text>
+            <path d="M78 203H716" class="guide"/>
+            <text x="63" y="210" text-anchor="end">1</text>
+            <path d="M78 162H716" class="guide"/>
+            <text x="63" y="169" text-anchor="end">2</text>
+            <path d="M78 121H716" class="guide"/>
+            <text x="63" y="128" text-anchor="end">3</text>
+            <path d="M78 80H716" class="guide"/>
+            <text x="63" y="87" text-anchor="end">4</text>
+            <path d="M84 65V244H716" class="axis"/>
+            <path d="M84 244v7" class="axis"/>
+            <text x="84" y="275" text-anchor="middle">0</text>
+            <path d="M320 244v7" class="axis"/>
+            <text x="320" y="275" text-anchor="middle">10</text>
+            <path d="M556 244v7" class="axis"/>
+            <text x="556" y="275" text-anchor="middle">20</text>
+            <path d="M674 244v7" class="axis"/>
+            <text x="674" y="275" text-anchor="middle">25</text>
+            <text x="749" y="275" text-anchor="end">t (s)</text>
+            <circle cx="84" cy="80" r="5" class="point"/>
+            <text x="380" y="318" text-anchor="middle" class="key-number">t = 0 s：满桶 / Full bucket</text>
+            <text x="380" y="349" text-anchor="middle">4 tokens</text>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">先看同一个桶随时间的变化：初始满桶，容量 B=4，补充速率 r=4/60=1/15 个令牌/秒，每次请求消耗 cost=1。横轴按秒等距，纵轴是同一桶的余额；实线跟踪补充，竖向虚线是获准请求的扣减。</span><span class="lang-en">B=4, r=4/60=1/15 token/s, cost=1. Time runs horizontally and balance vertically. Solid segments track refill; dashed vertical drops are admitted costs.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s2t d2s2d">
-          <title id="d2s2t">Three requests arrive at ten seconds</title>
-          <desc id="d2s2d">At t=10 the bucket is still capped at four. Three simultaneous requests consume three tokens, leaving one.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="25" y="25" width="910" height="350" rx="18" class="boundary"/>
-          <text x="48" y="52" class="tiny">TOKEN BUCKET · B = 4, r = 1/15 token/s, cost = 1</text>
-          <rect x="65" y="152" width="170" height="84" rx="12" class="box"/><text x="150" y="191" text-anchor="middle" class="label">t = 0 s</text><text x="150" y="210" text-anchor="middle" class="sub">tokens = 4</text>
-          <g class="is-new">
-            <rect x="285" y="152" width="170" height="84" rx="12" class="box"/><text x="370" y="191" text-anchor="middle" class="label">t = 10 s</text><text x="370" y="210" text-anchor="middle" class="sub">3 allow; tokens = 1</text>
-            <path d="M235 194 L275 194" class="wire"/><polygon points="285,194 275,199 275,189" class="head"/><text x="260" y="148" text-anchor="middle" class="tiny">3 requests</text><text x="370" y="265" text-anchor="middle" class="tiny">min(4, 4+10/15)-3</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">三次获准后还剩多少？</span><span class="lang-en">What remains after three admissions?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d2s2t d2s2d">
+            <title id="d2s2t">三次获准后还剩多少？ / What remains after three admissions?</title>
+            <desc id="d2s2d">0 到 10 秒保持满桶。第 10 秒到达三次，余额从 4 竖直降到 1。 The balance stays capped at 4 until t=10 s. Three admissions drop it vertically to 1.</desc>
+            <text x="18" y="32" class="key-number">余额 / Tokens</text>
+            <text x="742" y="32" text-anchor="end">B = 4   ·   r = 1/15 token/s   ·   cost = 1</text>
+            <path d="M78 244H716" class="guide"/>
+            <text x="63" y="251" text-anchor="end">0</text>
+            <path d="M78 203H716" class="guide"/>
+            <text x="63" y="210" text-anchor="end">1</text>
+            <path d="M78 162H716" class="guide"/>
+            <text x="63" y="169" text-anchor="end">2</text>
+            <path d="M78 121H716" class="guide"/>
+            <text x="63" y="128" text-anchor="end">3</text>
+            <path d="M78 80H716" class="guide"/>
+            <text x="63" y="87" text-anchor="end">4</text>
+            <path d="M84 65V244H716" class="axis"/>
+            <path d="M84 244v7" class="axis"/>
+            <text x="84" y="275" text-anchor="middle">0</text>
+            <path d="M320 244v7" class="axis"/>
+            <text x="320" y="275" text-anchor="middle">10</text>
+            <path d="M556 244v7" class="axis"/>
+            <text x="556" y="275" text-anchor="middle">20</text>
+            <path d="M674 244v7" class="axis"/>
+            <text x="674" y="275" text-anchor="middle">25</text>
+            <text x="749" y="275" text-anchor="end">t (s)</text>
+            <circle cx="84" cy="80" r="5" class="point"/>
+            <path d="M84 80H320" class="balance"/>
+            <path d="M320 80V203" class="spend"/>
+            <circle cx="320" cy="203" r="5" class="point"/>
+            <text x="300" y="228" text-anchor="end" class="key-number">1</text>
+            <text x="380" y="318" text-anchor="middle" class="key-number">t = 10 s：三次获准 / Three admitted</text>
+            <text x="380" y="349" text-anchor="middle">min(4, 4 + 10/15) − 3 = 1</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">到第 10 秒，先补充再扣减：min(4, 4+10/15)−3=1。因为桶已经满了，此前的补充无法积攒出第 5 个令牌；三次请求获准后，还剩 1 个。</span><span class="lang-en">At 10 s, refill then debit: min(4,4+10/15)−3=1. Refill while full cannot accumulate a fifth token.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s3t d2s3d">
-          <title id="d2s3t">One of two requests is rejected at twenty seconds</title>
-          <desc id="d2s3d">At t=20 the bucket has five thirds of a token before debit. One of two requests is allowed; the other is denied, leaving two thirds.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="25" y="25" width="910" height="350" rx="18" class="boundary"/>
-          <text x="48" y="52" class="tiny">TOKEN BUCKET · B = 4, r = 1/15 token/s, cost = 1</text>
-          <rect x="65" y="152" width="170" height="84" rx="12" class="box"/><text x="150" y="191" text-anchor="middle" class="label">t = 0 s</text><text x="150" y="210" text-anchor="middle" class="sub">tokens = 4</text>
-          <rect x="285" y="152" width="170" height="84" rx="12" class="box"/><text x="370" y="191" text-anchor="middle" class="label">t = 10 s</text><text x="370" y="210" text-anchor="middle" class="sub">3 allow; tokens = 1</text>
-          <path d="M235 194 L275 194" class="wire"/><polygon points="285,194 275,199 275,189" class="head"/><text x="260" y="148" text-anchor="middle" class="tiny">3 requests</text><text x="370" y="265" text-anchor="middle" class="tiny">min(4, 4+10/15)-3</text>
-          <g class="is-new">
-            <rect x="505" y="152" width="170" height="84" rx="12" class="box"/><text x="590" y="191" text-anchor="middle" class="label">t = 20 s</text><text x="590" y="210" text-anchor="middle" class="sub">1 allow; tokens = 2/3</text>
-            <path d="M455 194 L495 194" class="wire"/><polygon points="505,194 495,199 495,189" class="head"/><text x="480" y="148" text-anchor="middle" class="tiny">2 requests</text><text x="590" y="265" text-anchor="middle" class="tiny">1+10/15-1 = 2/3</text>
-            <rect x="514" y="285" width="152" height="20" rx="10" class="badge"/><text x="590" y="299" text-anchor="middle" class="badge-text">1 deny; wait 5 s</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">余额不足，不再扣减</span><span class="lang-en">No debit on denial</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d2s3t d2s3d">
+            <title id="d2s3t">余额不足，不再扣减 / No debit on denial</title>
+            <desc id="d2s3d">第 20 秒余额已补到 5/3。两次请求只放行一次，余额降到 2/3；另一次被拒，需要再等 5 秒。 At t=20 s the balance reaches 5/3. One of two requests is admitted, leaving 2/3. Denying the other makes no second drop; it needs 5 s more.</desc>
+            <text x="18" y="32" class="key-number">余额 / Tokens</text>
+            <text x="742" y="32" text-anchor="end">B = 4   ·   r = 1/15 token/s   ·   cost = 1</text>
+            <path d="M78 244H716" class="guide"/>
+            <text x="63" y="251" text-anchor="end">0</text>
+            <path d="M78 203H716" class="guide"/>
+            <text x="63" y="210" text-anchor="end">1</text>
+            <path d="M78 162H716" class="guide"/>
+            <text x="63" y="169" text-anchor="end">2</text>
+            <path d="M78 121H716" class="guide"/>
+            <text x="63" y="128" text-anchor="end">3</text>
+            <path d="M78 80H716" class="guide"/>
+            <text x="63" y="87" text-anchor="end">4</text>
+            <path d="M84 65V244H716" class="axis"/>
+            <path d="M84 244v7" class="axis"/>
+            <text x="84" y="275" text-anchor="middle">0</text>
+            <path d="M320 244v7" class="axis"/>
+            <text x="320" y="275" text-anchor="middle">10</text>
+            <path d="M556 244v7" class="axis"/>
+            <text x="556" y="275" text-anchor="middle">20</text>
+            <path d="M674 244v7" class="axis"/>
+            <text x="674" y="275" text-anchor="middle">25</text>
+            <text x="749" y="275" text-anchor="end">t (s)</text>
+            <circle cx="84" cy="80" r="5" class="point"/>
+            <path d="M84 80H320" class="balance"/>
+            <path d="M320 80V203" class="spend"/>
+            <circle cx="320" cy="203" r="5" class="point"/>
+            <text x="300" y="228" text-anchor="end" class="key-number">1</text>
+            <path d="M320 203L556 176" class="balance"/>
+            <path d="M556 176V217" class="spend"/>
+            <circle cx="556" cy="217" r="5" class="point"/>
+            <text x="547" y="156" text-anchor="end">5/3</text>
+            <text x="549" y="237" text-anchor="end" class="key-number">2/3</text>
+            <text x="380" y="318" text-anchor="middle" class="key-number">t = 20 s：一准、一拒 / One allow, one deny</text>
+            <text x="380" y="349" text-anchor="middle">1 + 10/15 − 1 = 2/3     ·     再等 / Wait: 5 s</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">再过 10 秒，余额补到 1+10/15=5/3。两次请求中只能放行一次，扣减后剩 2/3，另一次被拒绝。它还缺 1/3 个令牌，至少要等 (1/3)/(1/15)=5 秒。</span><span class="lang-en">After another 10 s, 1+10/15=5/3: admit one and retain 2/3, deny the second. The missing 1/3 takes (1/3)/(1/15)=5 s.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s4t d2s4d">
-          <title id="d2s4t">A retry at twenty-five seconds consumes the refill</title>
-          <desc id="d2s4d">At t=25 the bucket refills from two thirds to one and a retry consumes it, leaving zero.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="25" y="25" width="910" height="350" rx="18" class="boundary"/>
-          <text x="48" y="52" class="tiny">TOKEN BUCKET · B = 4, r = 1/15 token/s, cost = 1</text>
-          <rect x="65" y="152" width="170" height="84" rx="12" class="box"/><text x="150" y="191" text-anchor="middle" class="label">t = 0 s</text><text x="150" y="210" text-anchor="middle" class="sub">tokens = 4</text>
-          <rect x="285" y="152" width="170" height="84" rx="12" class="box"/><text x="370" y="191" text-anchor="middle" class="label">t = 10 s</text><text x="370" y="210" text-anchor="middle" class="sub">3 allow; tokens = 1</text>
-          <path d="M235 194 L275 194" class="wire"/><polygon points="285,194 275,199 275,189" class="head"/><text x="260" y="148" text-anchor="middle" class="tiny">3 requests</text><text x="370" y="265" text-anchor="middle" class="tiny">min(4, 4+10/15)-3</text>
-          <rect x="505" y="152" width="170" height="84" rx="12" class="box"/><text x="590" y="191" text-anchor="middle" class="label">t = 20 s</text><text x="590" y="210" text-anchor="middle" class="sub">1 allow; tokens = 2/3</text>
-          <path d="M455 194 L495 194" class="wire"/><polygon points="505,194 495,199 495,189" class="head"/><text x="480" y="148" text-anchor="middle" class="tiny">2 requests</text><text x="590" y="265" text-anchor="middle" class="tiny">1+10/15-1 = 2/3</text>
-          <rect x="514" y="285" width="152" height="20" rx="10" class="badge"/><text x="590" y="299" text-anchor="middle" class="badge-text">1 deny; wait 5 s</text>
-          <g class="is-new">
-            <rect x="725" y="152" width="170" height="84" rx="12" class="box"/><text x="810" y="191" text-anchor="middle" class="label">t = 25 s</text><text x="810" y="210" text-anchor="middle" class="sub">1 allow; tokens = 0</text>
-            <path d="M675 194 L715 194" class="wire"/><polygon points="725,194 715,199 715,189" class="head"/><text x="700" y="148" text-anchor="middle" class="tiny">1 retry</text><text x="810" y="265" text-anchor="middle" class="tiny">2/3+5/15-1 = 0</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">重试前的五秒补了多少？</span><span class="lang-en">What refills in five seconds?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d2s4t d2s4d">
+            <title id="d2s4t">重试前的五秒补了多少？ / What refills in five seconds?</title>
+            <desc id="d2s4d">20 到 25 秒从 2/3 补到 1。重试消耗 1，余额降到 0。斜线表示按时间连续补充。 From 20 to 25 s, continuous refill raises the balance from 2/3 to 1. The retry spends that token and leaves zero.</desc>
+            <text x="18" y="32" class="key-number">余额 / Tokens</text>
+            <text x="742" y="32" text-anchor="end">B = 4   ·   r = 1/15 token/s   ·   cost = 1</text>
+            <path d="M78 244H716" class="guide"/>
+            <text x="63" y="251" text-anchor="end">0</text>
+            <path d="M78 203H716" class="guide"/>
+            <text x="63" y="210" text-anchor="end">1</text>
+            <path d="M78 162H716" class="guide"/>
+            <text x="63" y="169" text-anchor="end">2</text>
+            <path d="M78 121H716" class="guide"/>
+            <text x="63" y="128" text-anchor="end">3</text>
+            <path d="M78 80H716" class="guide"/>
+            <text x="63" y="87" text-anchor="end">4</text>
+            <path d="M84 65V244H716" class="axis"/>
+            <path d="M84 244v7" class="axis"/>
+            <text x="84" y="275" text-anchor="middle">0</text>
+            <path d="M320 244v7" class="axis"/>
+            <text x="320" y="275" text-anchor="middle">10</text>
+            <path d="M556 244v7" class="axis"/>
+            <text x="556" y="275" text-anchor="middle">20</text>
+            <path d="M674 244v7" class="axis"/>
+            <text x="674" y="275" text-anchor="middle">25</text>
+            <text x="749" y="275" text-anchor="end">t (s)</text>
+            <circle cx="84" cy="80" r="5" class="point"/>
+            <path d="M84 80H320" class="balance"/>
+            <path d="M320 80V203" class="spend"/>
+            <circle cx="320" cy="203" r="5" class="point"/>
+            <text x="300" y="228" text-anchor="end" class="key-number">1</text>
+            <path d="M320 203L556 176" class="balance"/>
+            <path d="M556 176V217" class="spend"/>
+            <circle cx="556" cy="217" r="5" class="point"/>
+            <text x="547" y="156" text-anchor="end">5/3</text>
+            <text x="549" y="237" text-anchor="end" class="key-number">2/3</text>
+            <path d="M556 217L674 203" class="balance"/>
+            <path d="M674 203V244" class="spend"/>
+            <circle cx="674" cy="244" r="5" class="point"/>
+            <text x="676" y="188" text-anchor="middle">1</text>
+            <text x="692" y="235" class="key-number">0</text>
+            <text x="380" y="318" text-anchor="middle" class="key-number">t = 25 s：重试获准 / Retry admitted</text>
+            <text x="380" y="349" text-anchor="middle">2/3 + 5/15 − 1 = 0</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">第 25 秒重试时，余额补到 2/3+5/15=1，扣减后为 0。整个过程都按经过的时间连续补充，没有到整分钟就重置余额。</span><span class="lang-en">At 25 s, 2/3+5/15=1 and the retry leaves zero. All frames use elapsed-time refill, never a per-minute reset.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s5t d2s5d">
-          <title id="d2s5t">Burst plus refill is the contract</title>
-          <desc id="d2s5d">The entire state path is shown. With an intact bucket and clock assumptions, admitted cost over interval T is bounded by B+rT; sixty seconds has an upper bound of eight, not four.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="25" y="25" width="910" height="350" rx="18" class="boundary"/>
-          <text x="48" y="52" class="tiny">TOKEN BUCKET · B = 4, r = 1/15 token/s, cost = 1</text>
-          <rect x="65" y="152" width="170" height="84" rx="12" class="box"/><text x="150" y="191" text-anchor="middle" class="label">t = 0 s</text><text x="150" y="210" text-anchor="middle" class="sub">tokens = 4</text>
-          <rect x="285" y="152" width="170" height="84" rx="12" class="box"/><text x="370" y="191" text-anchor="middle" class="label">t = 10 s</text><text x="370" y="210" text-anchor="middle" class="sub">3 allow; tokens = 1</text>
-          <path d="M235 194 L275 194" class="wire"/><polygon points="285,194 275,199 275,189" class="head"/><text x="260" y="148" text-anchor="middle" class="tiny">3 requests</text><text x="370" y="265" text-anchor="middle" class="tiny">min(4, 4+10/15)-3</text>
-          <rect x="505" y="152" width="170" height="84" rx="12" class="box"/><text x="590" y="191" text-anchor="middle" class="label">t = 20 s</text><text x="590" y="210" text-anchor="middle" class="sub">1 allow; tokens = 2/3</text>
-          <path d="M455 194 L495 194" class="wire"/><polygon points="505,194 495,199 495,189" class="head"/><text x="480" y="148" text-anchor="middle" class="tiny">2 requests</text><text x="590" y="265" text-anchor="middle" class="tiny">1+10/15-1 = 2/3</text>
-          <rect x="514" y="285" width="152" height="20" rx="10" class="badge"/><text x="590" y="299" text-anchor="middle" class="badge-text">1 deny; wait 5 s</text>
-          <rect x="725" y="152" width="170" height="84" rx="12" class="box"/><text x="810" y="191" text-anchor="middle" class="label">t = 25 s</text><text x="810" y="210" text-anchor="middle" class="sub">1 allow; tokens = 0</text>
-          <path d="M675 194 L715 194" class="wire"/><polygon points="725,194 715,199 715,189" class="head"/><text x="700" y="148" text-anchor="middle" class="tiny">1 retry</text><text x="810" y="265" text-anchor="middle" class="tiny">2/3+5/15-1 = 0</text>
-          <g class="is-new">
-            <text x="480" y="328" text-anchor="middle" class="clock">admitted cost over T &lt;= B + rT</text>
-            <text x="480" y="351" text-anchor="middle" class="tiny">60 s: 4 + (1/15) x 60 = 8 · not a rolling 4/min quota</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">60 秒的上界为何是 8？</span><span class="lang-en">Why is the 60-second bound eight?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d2s5t d2s5d">
+            <title id="d2s5t">60 秒的上界为何是 8？ / Why is the 60-second bound eight?</title>
+            <desc id="d2s5d">曲线记录同一个桶的实际余额。状态和时间假设成立时，T 秒内获准成本不超过 B+rT，即 60 秒内上界 8，而非滚动 4 次。 The curve tracks one bucket. With intact state and a reliable clock, admitted cost over T seconds is at most B+rT: an upper bound of 8 over 60 seconds, not a rolling limit of 4.</desc>
+            <text x="18" y="32" class="key-number">余额 / Tokens</text>
+            <text x="742" y="32" text-anchor="end">B = 4   ·   r = 1/15 token/s   ·   cost = 1</text>
+            <path d="M78 244H716" class="guide"/>
+            <text x="63" y="251" text-anchor="end">0</text>
+            <path d="M78 203H716" class="guide"/>
+            <text x="63" y="210" text-anchor="end">1</text>
+            <path d="M78 162H716" class="guide"/>
+            <text x="63" y="169" text-anchor="end">2</text>
+            <path d="M78 121H716" class="guide"/>
+            <text x="63" y="128" text-anchor="end">3</text>
+            <path d="M78 80H716" class="guide"/>
+            <text x="63" y="87" text-anchor="end">4</text>
+            <path d="M84 65V244H716" class="axis"/>
+            <path d="M84 244v7" class="axis"/>
+            <text x="84" y="275" text-anchor="middle">0</text>
+            <path d="M320 244v7" class="axis"/>
+            <text x="320" y="275" text-anchor="middle">10</text>
+            <path d="M556 244v7" class="axis"/>
+            <text x="556" y="275" text-anchor="middle">20</text>
+            <path d="M674 244v7" class="axis"/>
+            <text x="674" y="275" text-anchor="middle">25</text>
+            <text x="749" y="275" text-anchor="end">t (s)</text>
+            <circle cx="84" cy="80" r="5" class="point"/>
+            <path d="M84 80H320" class="balance"/>
+            <path d="M320 80V203" class="spend"/>
+            <circle cx="320" cy="203" r="5" class="point"/>
+            <text x="300" y="228" text-anchor="end" class="key-number">1</text>
+            <path d="M320 203L556 176" class="balance"/>
+            <path d="M556 176V217" class="spend"/>
+            <circle cx="556" cy="217" r="5" class="point"/>
+            <text x="547" y="156" text-anchor="end">5/3</text>
+            <text x="549" y="237" text-anchor="end" class="key-number">2/3</text>
+            <path d="M556 217L674 203" class="balance"/>
+            <path d="M674 203V244" class="spend"/>
+            <circle cx="674" cy="244" r="5" class="point"/>
+            <text x="676" y="188" text-anchor="middle">1</text>
+            <text x="692" y="235" class="key-number">0</text>
+            <text x="380" y="318" text-anchor="middle" class="key-number">T 秒内的获准成本 / Admitted cost over T ≤ B + rT</text>
+            <text x="380" y="349" text-anchor="middle">60 s: 4 + (1/15) × 60 = 8</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">完整时间线说明，令牌桶约定的是突发额度加持续补充：任意 T 内的获准总成本 ≤ B+rT。本例 60 秒的上界为 8，不能把它表述为严格滚动窗口内每分钟最多 4 次。</span><span class="lang-en">The contract is burst plus sustained rate: admitted cost over T ≤ B+rT. The 60 s bound is 8, not a strict rolling limit of 4 requests/minute.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>第 2–4 帧用的是同一条计算规则：先求 <code>available=min(B,tokens+r×dt)</code>，余额足够时才扣除本次请求的 cost。t=10 时，三次请求后剩 1；t=20 时补到 5/3，放行一次后剩 2/3，另一次拒绝；t=25 时补到 1，再扣到 0。下一节会把这套状态变化放进 Redis 的一次原子执行，避免两个网关同时花掉同一个令牌。</p></div><div class="lang-en"><p>Frames 2–4 use <code>available=min(B,tokens+r×dt)</code> and debit cost only when sufficient. At t=10 three admissions leave 1. At t=20 refill yields 5/3; one admission leaves 2/3 and the next is denied. At t=25 refill reaches 1 and debit leaves 0. The next section places this transition inside one Redis execution so two gateways cannot spend the same token.</p></div></div><div class="bilingual"><div class="lang-zh"><p>额度不足时，最早可重试的等待时间为 <code>(cost−available)/r</code>，本例是 5 秒。但这<strong>不会预留未来额度</strong>：等待期间，其他请求可能先把新补充的令牌花掉。因此，客户端还要加入随机抖动并限制重试次数。实现时只需在请求到来时，按经过的时间计算应补多少，不必为每个桶设置定时任务；同时要保留小数余量，不能每次都截掉。</p></div><div class="lang-en"><p>The earliest wait after denial is <code>(cost−available)/r</code>, here five seconds. It <strong>reserves no future credit</strong>; competitors may consume it first, so clients need jitter and bounded retries. Refill is lazy elapsed-time arithmetic, not a timer per bucket. Preserve fractional credit between decisions.</p></div></div><details><summary><span class="lang-zh">桶深、过期时间与服务容量有什么关系</span><span class="lang-en">Burst size, TTL, and capacity</span></summary><div class="bilingual"><div class="lang-zh"><p>如果输入速率 p 大于补充速率 r，要支撑这样的流量持续 d 秒，桶深至少需要满足 <code>B≥(p−r)d</code>。增大 B 能让更多请求瞬间获准，却不会提高长期速率 r，也会增加同时进入服务的工作量。本例从空桶补到满桶需要 B/r=60 秒，因此在时钟正常、状态未被提前驱逐的前提下，最后一次访问后 120 秒再过期，就可以安全地重建满桶。时钟回拨时，还要加上追平原计时位置所需的时间，具体见下面的代码。若 TTL 只有 10 秒，用户就能等键消失后反复领到 4 个新令牌。保存正式配额的键一旦被驱逐，就等于重置额度，因此需要为这份状态隔离内存，并处理写入失败。</p></div><div class="lang-en"><p>Sustaining input rate p for d seconds with p&gt;r requires <code>B≥(p−r)d</code>. Larger B increases immediate work, not sustained r. Empty-to-full takes B/r=60 seconds, so a 120-second idle TTL can safely recreate a full bucket under healthy clocks and no early eviction. A ten-second TTL grants repeated fresh bursts. Evicting authoritative credit is a reset: isolate memory and handle write errors.</p></div></div></details></section>
 
-<section><h2><span class="lang-zh">关键实现：一次判定怎样保证原子性</span><span class="lang-en">Key implementation: one decision’s atomic boundary</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>对同一个桶，读取、补充、判断和写入必须作为一个整体串行执行。</strong> 图中 A 先把余额从 1 扣到 0，B 随后就只能被拒绝。若 A、B 都先读到 1，再各自写回 0，最后余额虽然没有变成负数，业务请求却已经放行了两次。单条 INCR 命令或 pipeline 都不会自动把这一整段判断变成原子操作。<a href="#ref-2">[2]</a></p></div><div class="lang-en"><p><strong>Serialize the read, refill, test, and write for one bucket.</strong> A first debits 1 to 0, then B must deny. If both read 1 before either writes 0, the final balance is nonnegative but two requests pass. Neither a standalone INCR nor pipelining automatically covers the whole decision. <a href="#ref-2">[2]</a></p></div></div><figure class="deck">
+<section><h2><span class="lang-zh">关键实现：一次判定怎样保证原子性</span><span class="lang-en">Key implementation: one decision’s atomic boundary</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>对同一个桶，读取、补充、判断和写入必须作为一个整体串行执行。</strong> 图中 A 先把余额从 1 扣到 0，B 随后就只能被拒绝。若 A、B 都先读到 1，再各自写回 0，最后余额虽然没有变成负数，业务请求却已经放行了两次。单条 INCR 命令或 pipeline 都不会自动把这一整段判断变成原子操作。<a href="#ref-2">[2]</a></p></div><div class="lang-en"><p><strong>Serialize the read, refill, test, and write for one bucket.</strong> A first debits 1 to 0, then B must deny. If both read 1 before either writes 0, the final balance is nonnegative but two requests pass. Neither a standalone INCR nor pipelining automatically covers the whole decision. <a href="#ref-2">[2]</a></p></div></div><figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s1t d3s1d">
-          <title id="d3s1t">Two gateways share one token</title>
-          <desc id="d3s1d">Gateway A sends a script to Redis. Gateway B shares the same key. This sequence only shows the quota decision, with no refill between the two scripts.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-            <rect x="90" y="48" width="170" height="62" rx="12" class="box"/><text x="175" y="76" text-anchor="middle" class="label">Gateway A</text><text x="175" y="95" text-anchor="middle" class="sub">same quota key</text><rect x="395" y="48" width="170" height="62" rx="12" class="box"/><text x="480" y="76" text-anchor="middle" class="label">Redis</text><text x="480" y="95" text-anchor="middle" class="sub">tokens = 1 initially</text><rect x="715" y="48" width="170" height="62" rx="12" class="box"/><text x="800" y="76" text-anchor="middle" class="label">Gateway B</text><text x="800" y="95" text-anchor="middle" class="sub">same quota key</text>
-            <path d="M175 110 V306" class="boundary"/><path d="M480 110 V306" class="boundary"/><path d="M800 110 V306" class="boundary"/>
-            <path d="M175 142 L470 142" class="wire"/><polygon points="480,142 470,147 470,137" class="head"/><text x="315" y="132" text-anchor="middle" class="tiny">1. EVAL: refill, test, debit</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">假设桶里只剩 1 个令牌，两个请求之间也没有新补充。把补充、检查和扣减放在一次 EVAL 脚本执行中，先看网关 A 的请求如何处理。</span><span class="lang-en">Assume no refill between these requests and one token remains. A single EVAL contains refill, test, and debit; draw the serialization order.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">两台网关，共用哪一份余额？</span><span class="lang-en">Which balance do both gateways share?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 700 287" class="board" style="--drawing-width:700" role="img" aria-labelledby="d3s1t d3s1d">
+            <title id="d3s1t">两台网关，共用哪一份余额？ / Which balance do both gateways share?</title>
+            <desc id="d3s1d">Redis 的共享键初始只有一个令牌，期间无补充。A 先提交一次包含补充、检查和扣减的 EVAL。 One Redis key starts with one token and no refill. A sends a single EVAL that refills, checks and debits atomically.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d3s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d3s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">假设桶里只剩 1 个令牌，两个请求之间也没有新补充。从上往下读：实线为调用，带有结果的虚线为回复。把补充、检查和扣减放在一次 EVAL 脚本执行中，先看网关 A 的请求如何处理。</span><span class="lang-en">One token remains, with no refill. Read downward: solid arrows are calls; dashed result arrows are replies. A single EVAL contains refill, test, and debit; draw the serialization order.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s2t d3s2d">
-          <title id="d3s2t">A commits the debit before allow</title>
-          <desc id="d3s2d">Redis executes A atomically, changes tokens from one to zero, then returns allow to Gateway A.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-          <rect x="90" y="48" width="170" height="62" rx="12" class="box"/><text x="175" y="76" text-anchor="middle" class="label">Gateway A</text><text x="175" y="95" text-anchor="middle" class="sub">same quota key</text><rect x="395" y="48" width="170" height="62" rx="12" class="box"/><text x="480" y="76" text-anchor="middle" class="label">Redis</text><text x="480" y="95" text-anchor="middle" class="sub">tokens = 1 initially</text><rect x="715" y="48" width="170" height="62" rx="12" class="box"/><text x="800" y="76" text-anchor="middle" class="label">Gateway B</text><text x="800" y="95" text-anchor="middle" class="sub">same quota key</text>
-          <path d="M175 110 V306" class="boundary"/><path d="M480 110 V306" class="boundary"/><path d="M800 110 V306" class="boundary"/>
-          <path d="M175 142 L470 142" class="wire"/><polygon points="480,142 470,147 470,137" class="head"/><text x="315" y="132" text-anchor="middle" class="tiny">1. EVAL: refill, test, debit</text>
-          <g class="is-new">
-            <path d="M480 181 L185 181" class="wire reply"/><polygon points="175,181 185,176 185,186" class="head reply"/><text x="315" y="173" text-anchor="middle" class="tiny">2. allow; tokens = 0</text>
-            <text x="638" y="151" text-anchor="middle" class="clock">atomic: 1 -&gt; 0</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">先扣减，再返回允许</span><span class="lang-en">Commit the debit before returning allow</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 700 393" class="board" style="--drawing-width:700" role="img" aria-labelledby="d3s2t d3s2d">
+            <title id="d3s2t">先扣减，再返回允许 / Commit the debit before returning allow</title>
+            <desc id="d3s2d">A 的脚本先将余额从 1 扣到 0，再向 A 返回允许；另一脚本不能插入读写之间。 A’s script changes 1 to 0 before returning allow to A. Another script cannot interleave between its read and write.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d3s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d3s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">Redis 先保存 A 扣减后的状态，再向 A 返回允许。原子执行保证其他请求不能插入这次读取与写入之间；切主后状态能否保留，则是另一项保证。</span><span class="lang-en">A updates state before allow returns. Atomicity prevents interleaving between read and write; it does not guarantee state survives failover.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s3t d3s3d">
-          <title id="d3s3t">B must observe the committed state</title>
-          <desc id="d3s3d">Gateway B sends its script after A has completed. Both gateways address the same Redis key.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-          <rect x="90" y="48" width="170" height="62" rx="12" class="box"/><text x="175" y="76" text-anchor="middle" class="label">Gateway A</text><text x="175" y="95" text-anchor="middle" class="sub">same quota key</text><rect x="395" y="48" width="170" height="62" rx="12" class="box"/><text x="480" y="76" text-anchor="middle" class="label">Redis</text><text x="480" y="95" text-anchor="middle" class="sub">tokens = 1 initially</text><rect x="715" y="48" width="170" height="62" rx="12" class="box"/><text x="800" y="76" text-anchor="middle" class="label">Gateway B</text><text x="800" y="95" text-anchor="middle" class="sub">same quota key</text>
-          <path d="M175 110 V306" class="boundary"/><path d="M480 110 V306" class="boundary"/><path d="M800 110 V306" class="boundary"/>
-          <path d="M175 142 L470 142" class="wire"/><polygon points="480,142 470,147 470,137" class="head"/><text x="315" y="132" text-anchor="middle" class="tiny">1. EVAL: refill, test, debit</text>
-          <path d="M480 181 L185 181" class="wire reply"/><polygon points="175,181 185,176 185,186" class="head reply"/><text x="315" y="173" text-anchor="middle" class="tiny">2. allow; tokens = 0</text>
-          <text x="638" y="151" text-anchor="middle" class="clock">atomic: 1 -&gt; 0</text>
-          <g class="is-new">
-            <path d="M800 220 L490 220" class="wire"/><polygon points="480,220 490,215 490,225" class="head"/><text x="642" y="210" text-anchor="middle" class="tiny">3. EVAL after A completes</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">B 检查的还是同一个桶</span><span class="lang-en">B checks the very same bucket</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 700 499" class="board" style="--drawing-width:700" role="img" aria-labelledby="d3s3t d3s3d">
+            <title id="d3s3t">B 检查的还是同一个桶 / B checks the very same bucket</title>
+            <desc id="d3s3d">A 完成扣减后，B 向同一权威 Redis 键提交 EVAL，不会得到新的满桶。 After A’s debit, B submits EVAL against the same Redis key. A different gateway does not create a fresh bucket.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d3s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d3s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">即使 B 来自另一台网关，也必须在同一份状态上判定。增加网关实例不会为同一个用户和路由凭空多出另一个满桶。</span><span class="lang-en">B still checks the same state even from another gateway. Adding gateway instances does not create another full authoritative bucket.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s4t d3s4d">
-          <title id="d3s4t">Only one request can be admitted</title>
-          <desc id="d3s4d">Redis sees zero tokens and returns deny to Gateway B. The existing Gateway A allow and Gateway B deny are decisions, not HTTP responses.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-          <rect x="90" y="48" width="170" height="62" rx="12" class="box"/><text x="175" y="76" text-anchor="middle" class="label">Gateway A</text><text x="175" y="95" text-anchor="middle" class="sub">same quota key</text><rect x="395" y="48" width="170" height="62" rx="12" class="box"/><text x="480" y="76" text-anchor="middle" class="label">Redis</text><text x="480" y="95" text-anchor="middle" class="sub">tokens = 1 initially</text><rect x="715" y="48" width="170" height="62" rx="12" class="box"/><text x="800" y="76" text-anchor="middle" class="label">Gateway B</text><text x="800" y="95" text-anchor="middle" class="sub">same quota key</text>
-          <path d="M175 110 V306" class="boundary"/><path d="M480 110 V306" class="boundary"/><path d="M800 110 V306" class="boundary"/>
-          <path d="M175 142 L470 142" class="wire"/><polygon points="480,142 470,147 470,137" class="head"/><text x="315" y="132" text-anchor="middle" class="tiny">1. EVAL: refill, test, debit</text>
-          <path d="M480 181 L185 181" class="wire reply"/><polygon points="175,181 185,176 185,186" class="head reply"/><text x="315" y="173" text-anchor="middle" class="tiny">2. allow; tokens = 0</text>
-          <text x="638" y="151" text-anchor="middle" class="clock">atomic: 1 -&gt; 0</text>
-          <path d="M800 220 L490 220" class="wire"/><polygon points="480,220 490,215 490,225" class="head"/><text x="642" y="210" text-anchor="middle" class="tiny">3. EVAL after A completes</text>
-          <g class="is-new">
-            <path d="M480 262 L790 262" class="wire reply"/><polygon points="800,262 790,267 790,257" class="head reply"/><text x="642" y="252" text-anchor="middle" class="tiny">4. deny; tokens = 0</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">为什么只能放行一个？</span><span class="lang-en">Why can only one pass?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 700 605" class="board" style="--drawing-width:700" role="img" aria-labelledby="d3s4t d3s4d">
+            <title id="d3s4t">为什么只能放行一个？ / Why can only one pass?</title>
+            <desc id="d3s4d">A 已花掉唯一令牌；B 读到 0，Redis 返回拒绝。这是两次配额判定回复，不是 HTTP 响应。 A spends the only token, so Redis sees zero and denies B. These are quota decisions, not HTTP responses.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d3s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d3s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">B 读到的余额是 0，因此被拒绝，两次请求合计只放行一次。本组图只展开配额判定 RPC；HTTP 200 或 429 仍按第一组图的路径，经过各自的网关返回客户端。</span><span class="lang-en">B sees zero and is denied: exactly one request is admitted. This is only the decision RPC; HTTP responses still pass through each Gateway as in deck 1.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s5t d3s5d">
-          <title id="d3s5t">Reject the read-check-write race</title>
-          <desc id="d3s5d">The serialized script sequence is complete. A red warning contrasts separate GET and SET calls, where both gateways can read one and each write zero, admitting two.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-          <rect x="90" y="48" width="170" height="62" rx="12" class="box"/><text x="175" y="76" text-anchor="middle" class="label">Gateway A</text><text x="175" y="95" text-anchor="middle" class="sub">same quota key</text><rect x="395" y="48" width="170" height="62" rx="12" class="box"/><text x="480" y="76" text-anchor="middle" class="label">Redis</text><text x="480" y="95" text-anchor="middle" class="sub">tokens = 1 initially</text><rect x="715" y="48" width="170" height="62" rx="12" class="box"/><text x="800" y="76" text-anchor="middle" class="label">Gateway B</text><text x="800" y="95" text-anchor="middle" class="sub">same quota key</text>
-          <path d="M175 110 V306" class="boundary"/><path d="M480 110 V306" class="boundary"/><path d="M800 110 V306" class="boundary"/>
-          <path d="M175 142 L470 142" class="wire"/><polygon points="480,142 470,147 470,137" class="head"/><text x="315" y="132" text-anchor="middle" class="tiny">1. EVAL: refill, test, debit</text>
-          <path d="M480 181 L185 181" class="wire reply"/><polygon points="175,181 185,176 185,186" class="head reply"/><text x="315" y="173" text-anchor="middle" class="tiny">2. allow; tokens = 0</text>
-          <text x="638" y="151" text-anchor="middle" class="clock">atomic: 1 -&gt; 0</text>
-          <path d="M800 220 L490 220" class="wire"/><polygon points="480,220 490,215 490,225" class="head"/><text x="642" y="210" text-anchor="middle" class="tiny">3. EVAL after A completes</text>
-          <path d="M480 262 L790 262" class="wire reply"/><polygon points="800,262 790,267 790,257" class="head reply"/><text x="642" y="252" text-anchor="middle" class="tiny">4. deny; tokens = 0</text>
-          <g class="is-new">
-            <rect x="94" y="316" width="770" height="42" rx="12" class="box bad"/><text x="479" y="343" text-anchor="middle" class="label">reject: GET A=1; GET B=1; SET A=0; SET B=0 -&gt; 2 admitted</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">错误对照：两次都读到 1</span><span class="lang-en">Counterexample: both reads see one</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 816 757" class="board" style="--drawing-width:816" role="img" aria-labelledby="d3s5t d3s5d">
+            <title id="d3s5t">错误对照：两次都读到 1 / Counterexample: both reads see one</title>
+            <desc id="d3s5d">若把脚本拆成 GET 和 SET，A、B 可先后都读到 1，再各自写 0。最终仍为 0，却放行两次。 With separate GET and SET calls, A and B both read 1 before either writes. Both write 0 and admit their request. The final balance hides the over-admission.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d3s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d3s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">最后对照一种错误顺序：A、B 都读到 1，再各自写回 0。存储中的最终余额看似正常，却已放行两次。pipeline 可以减少网络往返，但不能阻止这些操作交错执行。</span><span class="lang-en">The rejected interleaving reads 1 twice and writes 0 twice: final state looks valid, but two requests were admitted. Pipelining reduces round trips, not interleaving.</span></figcaption>
       </div>
     </figure><h3><span class="lang-zh">把图中的 EVAL 展开成代码</span><span class="lang-en">Expand the EVAL in the diagram</span></h3>
@@ -364,81 +449,193 @@ return {allowed and 1 or 0, remaining, wait_ms}
 </code></pre>
 <div class="bilingual"><div class="lang-zh"><p>源码见 <a href="../examples/ch04/token-bucket.lua">token-bucket.lua</a>，页面代码与文件已逐字比对；执行步骤见<a href="../examples/ch04/README.md">运行与验证方式</a>。代码中的整数时间上限只是本例的数值约束，不是 Redis 的时间范围。JSON 格式异常、键类型错误或策略版本不符都会报错，不能把这些错误解释成余额不足。</p></div><div class="lang-en"><p>Source: <a href="../examples/ch04/token-bucket.lua">token-bucket.lua</a>, checked byte-for-byte against this block; see <a href="../examples/ch04/README.md">execution and validation</a>. The timestamp bound is this example’s numeric constraint, not Redis’s time range. Malformed JSON, wrong key types, and policy mismatches are errors, not quota denials.</p></div></div><div class="bilingual"><div class="lang-zh"><p><strong>整段 EVAL 都由 Redis 主节点执行</strong>，不能由网关先 GET，再把可能已经过时的余额传给脚本。脚本执行期间，其他命令不能插入。代码中的 GET 和唯一一次 SET 访问同一个键，SET PX 同时保存状态和 TTL；如果时钟回拨，TTL 还会加上尚未追平的时差。所有可预见的校验和序列化都先完成，SET 报错就不能返回允许。脚本的工作量短而有界，不会扫描其他用户。还要区分原子执行与自动回滚：Redis 脚本不是带自动回滚的数据库事务，如果多次写入后才报错，不能假定此前的写入已经撤销。</p></div><div class="lang-en"><p><strong>The owning Redis primary executes the entire EVAL</strong>; Gateway must not GET first and pass stale state into it. Other commands cannot interleave with the script. GET and the sole SET use one key; SET PX writes state and TTL together, adding the clock catch-up gap after rollback. Validate and serialize before writing; a failed SET produces no allow. Work stays bounded without scanning users. Redis scripts are not database transactions with automatic rollback; an error after earlier writes does not imply those writes were undone.</p></div></div><div class="bilingual"><div class="lang-zh"><p>单机版本可以为每个桶加互斥锁，覆盖同样的读取、补充、判断和扣减过程，并使用单调时钟。但这只能约束一个进程：四台网关若各自初始化 B=4，就会合计发出 16 个突发令牌，而不是共享 4 个。分布式版本必须把同一配额键的请求送到同一个权威节点，由它执行上述临界区。</p></div><div class="lang-en"><p>A single-process version can protect the same transition with a per-bucket mutex and use a monotonic clock. It covers only that process. Four independently initialized B=4 buckets grant a burst of 16, not one shared burst of 4. Distributed enforcement routes the same key to one authority executing this critical section.</p></div></div><h3><span class="lang-zh">用正常请求和反例检查实现</span><span class="lang-en">Normal trace and counterexamples</span></h3><div class="bilingual"><div class="lang-zh"><p>先走图中的并发请求：初始有 15,000 份计量额度，期间没有补充。A 扣到 0 后获准，B 看到 0 后被拒绝。再看时钟回拨：若 last=20,000 ms、now=19,000 ms，effective 仍取 20,000，既不补充，也不让 last 后退；时钟重新走到 20,000 时，仍然不补充。如果只把 dt 置零，却把 last 写成 19,000，下次就会凭空多补 1,000 份。</p><p>回拨还会影响等待和过期。假设 last 比 now 超前 100 秒，空桶要先等 100 秒追平，再用 60 秒补满；因此 TTL 延长到 220 秒，拒绝时的等待时间也加上这 100 秒，不能仍在 120 秒时提前重建满桶。最后检查无法满足的成本：cost=5 已超过桶容量，直接返回参数错误，不能让客户端一直“稍后重试”。</p></div><div class="lang-en"><p>For the diagram’s race, start with 15,000 credits and no refill: A allows and leaves zero; B sees zero and denies. For rollback, last=20,000ms and now=19,000ms keeps effective at 20,000: neither refill nor timestamp moves backward. Returning to 20,000 adds nothing. If last is 100 seconds ahead, an empty bucket needs 100 seconds to catch up and 60 to fill: extend TTL to 220 seconds and denial wait by 100 seconds, avoiding premature full recreation at 120 seconds. Clamping dt but writing last=19,000 would invent 1,000 credits. cost=5 fails validation instead of asking for an impossible retry.</p></div></div><h3><span class="lang-zh">原子执行、时间和持久性要分别说明</span><span class="lang-en">Isolation, time, and durability are separate promises</span></h3><div class="bilingual"><div class="lang-zh"><p>Redis TIME 使用服务器墙钟，也就是可能被校准的系统时间，并不保证单调递增。<code>max(now,last)</code>只处理回拨；时钟向前跳，仍可能提前补满令牌或让 TTL 到期，切主也可能换用另一套时钟。因此，B+rT 的上界依赖前面约定的计时和状态条件。若要严格按真实时间限制用量，还需检测跳时、暂停补充，或采用更强的协议；键过期同样受墙钟影响。<a href="#ref-3">[3]</a> <a href="#ref-11">[11]</a></p></div><div class="lang-en"><p>Redis TIME is a server wall clock without a monotonic guarantee. <code>max(now,last)</code> handles rollback only. Forward jumps can refill early or expire the key, and failover can change clocks; B+rT depends on the stated time and state assumptions. A stricter real-time contract needs jump detection, paused refill, or a stronger protocol. Expiry also follows wall time. <a href="#ref-3">[3]</a> <a href="#ref-11">[11]</a></p></div></div><div class="bilingual"><div class="lang-zh"><p>网关看到超时时，SET 可能已经成功，只是回复丢失了。本例<strong>不会自动重试结果未知的扣减</strong>，也不会退款：再次执行可能扣两次，盲目退款则可能重新放出已经花掉的额度。如果需要让同一次判定的重试得到相同结果，就要把可信 request_id 对应的结果记录与桶状态放进同一原子范围，并约定记录保留多久。这仍不能代替业务操作本身的幂等。</p></div><div class="lang-en"><p>A timeout can follow a successful SET with a lost reply. This design <strong>does not automatically retry an unknown debit</strong> or refund it: retry can debit twice, while blind refund can recreate spent credit. Idempotent decisions require trusted request IDs and retained results in the same atomic scope as the bucket; this still does not provide business idempotency.</p></div></div><div class="bilingual"><div class="lang-zh"><p>异步复制可能丢失已经确认的扣减，切主后就会重新放出这部分额度。本例假设丢失两次扣减，就可能额外放行两次。WAIT 能降低风险，却不能把普通 Redis 主从复制变成强一致账本。如果成本必须严格限制，就需要更强的持久性和一致性，并在无法保证时拒绝请求。Ch01 中严格控制回源的限流组件，描述的是依赖必须提供的保证；不能仅凭这里的 Redis 示例，就宣称已经实现了其中的切主保证。<a href="#ref-4">[4]</a></p></div><div class="lang-en"><p>Asynchronous replication can lose acknowledged debits and restore credit after failover; losing two debits can permit two extra admissions. WAIT reduces risk without making ordinary Redis replication a strongly consistent ledger. Hard cost ceilings require stronger durability, consistency, and refusal during failure. Ch01’s strict origin gate is a dependency contract; this Redis sketch alone does not implement its failover guarantee. <a href="#ref-4">[4]</a></p></div></div></section>
 
-<section><h2><span class="lang-zh">机制二：严格滚动窗口为什么要保存请求时间</span><span class="lang-en">Mechanism 2: strict rolling limits retain arrival times</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>用两个窗口计数加权，只能估计用量，无法保证任意一分钟最多 L 次。</strong> 图中限制 L=7、窗口长度 W=60 秒，此前七次请求都在 t=59 到达。t=90 时的新请求，会让我们看到只保留总数丢掉了什么信息。</p></div><div class="lang-en"><p><strong>Two weighted counters are approximate, not an at-most-L guarantee over every rolling minute.</strong> With L=7 and W=60 seconds, all seven requests occur at t=59. The t=90 candidate exposes the missing arrival distribution.</p></div></div><figure class="deck">
+<section><h2><span class="lang-zh">机制二：严格滚动窗口为什么要保存请求时间</span><span class="lang-en">Mechanism 2: strict rolling limits retain arrival times</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>用两个窗口计数加权，只能估计用量，无法保证任意一分钟最多 L 次。</strong> 图中限制 L=7、窗口长度 W=60 秒，此前七次请求都在 t=59 到达。t=90 时的新请求，会让我们看到只保留总数丢掉了什么信息。</p></div><div class="lang-en"><p><strong>Two weighted counters are approximate, not an at-most-L guarantee over every rolling minute.</strong> With L=7 and W=60 seconds, all seven requests occur at t=59. The t=90 candidate exposes the missing arrival distribution.</p></div></div><figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s1t d4s1d">
-          <title id="d4s1t">A rolling contract needs an arrival timeline</title>
-          <desc id="d4s1d">The timeline has sixty-second fixed windows and a proposed strict limit of seven accepted requests in any rolling sixty seconds.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-            <text x="53" y="47" class="tiny">WINDOW CONTRACT · at most 7 accepted in any rolling 60 s</text>
-            <path d="M110 145 L880 145" class="wire"/><polygon points="890,145 880,150 880,140" class="head"/><path d="M110 137 V153" class="wire"/><text x="110" y="173" text-anchor="middle" class="tiny">0 s</text><path d="M296 137 V153" class="wire"/><text x="296" y="173" text-anchor="middle" class="tiny">30 s</text><path d="M482 137 V153" class="wire"/><text x="482" y="173" text-anchor="middle" class="tiny">60 s</text><path d="M668 137 V153" class="wire"/><text x="668" y="173" text-anchor="middle" class="tiny">90 s</text><path d="M854 137 V153" class="wire"/><text x="854" y="173" text-anchor="middle" class="tiny">120 s</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">先区分固定窗和滚动窗</span><span class="lang-en">Separate fixed and rolling windows</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d4s1t d4s1d">
+            <title id="d4s1t">先区分固定窗和滚动窗 / Separate fixed and rolling windows</title>
+            <desc id="d4s1d">横轴按秒等距。相邻固定窗分别是 [0,60) 和 [60,120)；目标是任意滚动 60 秒内最多放行 7 次。 The time axis is linear. Fixed windows are [0,60) and [60,120); the contract is at most seven admissions in any rolling 60 seconds.</desc>
+            <text x="22" y="31" class="key-number">滚动上限 / Rolling limit: 7 / 60 s</text>
+            <path d="M72 137H696" class="axis"/>
+            <path d="M72 130v14" class="axis"/>
+            <text x="72" y="167" text-anchor="middle">0</text>
+            <path d="M228 130v14" class="axis"/>
+            <text x="228" y="167" text-anchor="middle">30</text>
+            <path d="M384 130v14" class="axis"/>
+            <text x="384" y="167" text-anchor="middle">60</text>
+            <path d="M540 130v14" class="axis"/>
+            <text x="540" y="167" text-anchor="middle">90</text>
+            <path d="M696 130v14" class="axis"/>
+            <text x="696" y="167" text-anchor="middle">120</text>
+            <text x="696" y="116" text-anchor="end">t (s)</text>
+            <rect x="72" y="183" width="312" height="38" rx="4" class="old-window"/>
+            <rect x="384" y="183" width="312" height="38" rx="4" class="new-window"/>
+            <text x="228" y="210" text-anchor="middle">前窗 / Previous [0, 60)</text>
+            <text x="540" y="210" text-anchor="middle">当前 / Current [60, 120)</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">现在把要求改为：任意滚动 60 秒内，最多获准 7 次请求。这与上一组令牌桶的 B+rT 上界不同，必须重新验证算法是否满足要求。</span><span class="lang-en">Change the contract to at most 7 accepted requests in any rolling 60 s. This differs from B+rT, so validate the algorithm again.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s2t d4s2d">
-          <title id="d4s2t">Concentrate the previous seven near the boundary</title>
-          <desc id="d4s2d">Seven accepted requests occur at t=59, near the end of the previous fixed window.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-          <text x="53" y="47" class="tiny">WINDOW CONTRACT · at most 7 accepted in any rolling 60 s</text>
-          <path d="M110 145 L880 145" class="wire"/><polygon points="890,145 880,150 880,140" class="head"/><path d="M110 137 V153" class="wire"/><text x="110" y="173" text-anchor="middle" class="tiny">0 s</text><path d="M296 137 V153" class="wire"/><text x="296" y="173" text-anchor="middle" class="tiny">30 s</text><path d="M482 137 V153" class="wire"/><text x="482" y="173" text-anchor="middle" class="tiny">60 s</text><path d="M668 137 V153" class="wire"/><text x="668" y="173" text-anchor="middle" class="tiny">90 s</text><path d="M854 137 V153" class="wire"/><text x="854" y="173" text-anchor="middle" class="tiny">120 s</text>
-          <g class="is-new">
-            <rect x="325" y="65" width="205" height="52" rx="12" class="box"/><text x="427.5" y="97" text-anchor="middle" class="label">7 accepted at t = 59</text><path d="M475 117 L475 135" class="wire"/><polygon points="475,145 470,135 480,135" class="head"/><text x="296" y="207" text-anchor="middle" class="sub">previous window [0, 60)</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">七次请求集中在同一秒</span><span class="lang-en">Seven arrivals share a timestamp</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d4s2t d4s2d">
+            <title id="d4s2t">七次请求集中在同一秒 / Seven arrivals share a timestamp</title>
+            <desc id="d4s2d">七个点竖直排在第 59 秒，表示七次获准都集中在前窗末尾，而非均匀分布。 Seven vertically stacked dots at 59 s are seven admissions at the same instant, not evenly spread over the previous window.</desc>
+            <text x="22" y="31" class="key-number">滚动上限 / Rolling limit: 7 / 60 s</text>
+            <path d="M72 137H696" class="axis"/>
+            <path d="M72 130v14" class="axis"/>
+            <text x="72" y="167" text-anchor="middle">0</text>
+            <path d="M228 130v14" class="axis"/>
+            <text x="228" y="167" text-anchor="middle">30</text>
+            <path d="M384 130v14" class="axis"/>
+            <text x="384" y="167" text-anchor="middle">60</text>
+            <path d="M540 130v14" class="axis"/>
+            <text x="540" y="167" text-anchor="middle">90</text>
+            <path d="M696 130v14" class="axis"/>
+            <text x="696" y="167" text-anchor="middle">120</text>
+            <text x="696" y="116" text-anchor="end">t (s)</text>
+            <rect x="72" y="183" width="312" height="38" rx="4" class="old-window"/>
+            <rect x="384" y="183" width="312" height="38" rx="4" class="new-window"/>
+            <text x="228" y="210" text-anchor="middle">前窗 / Previous [0, 60)</text>
+            <text x="540" y="210" text-anchor="middle">当前 / Current [60, 120)</text>
+            <path d="M379 71V136" class="guide"/>
+            <circle cx="379" cy="72" r="3.6" class="point"/>
+            <circle cx="379" cy="81" r="3.6" class="point"/>
+            <circle cx="379" cy="90" r="3.6" class="point"/>
+            <circle cx="379" cy="99" r="3.6" class="point"/>
+            <circle cx="379" cy="108" r="3.6" class="point"/>
+            <circle cx="379" cy="117" r="3.6" class="point"/>
+            <circle cx="379" cy="126" r="3.6" class="point"/>
+            <text x="365" y="82" text-anchor="end" class="key-number">7 次 / 7 at 59 s</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">假设上一固定窗口的 7 次获准请求都集中在第 59 秒。即使进入下一个固定窗口，它们仍在真实的滚动窗口内；不能假定此前请求均匀分布。</span><span class="lang-en">Place all 7 previous requests at 59 s. They remain in the real rolling window after the fixed-window boundary; uniform distribution is not guaranteed.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s3t d4s3d">
-          <title id="d4s3t">Try one new request at ninety seconds</title>
-          <desc id="d4s3d">A new request arrives at t=90. The current fixed-window count is zero before this candidate; half the current fixed window has elapsed.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-          <text x="53" y="47" class="tiny">WINDOW CONTRACT · at most 7 accepted in any rolling 60 s</text>
-          <path d="M110 145 L880 145" class="wire"/><polygon points="890,145 880,150 880,140" class="head"/><path d="M110 137 V153" class="wire"/><text x="110" y="173" text-anchor="middle" class="tiny">0 s</text><path d="M296 137 V153" class="wire"/><text x="296" y="173" text-anchor="middle" class="tiny">30 s</text><path d="M482 137 V153" class="wire"/><text x="482" y="173" text-anchor="middle" class="tiny">60 s</text><path d="M668 137 V153" class="wire"/><text x="668" y="173" text-anchor="middle" class="tiny">90 s</text><path d="M854 137 V153" class="wire"/><text x="854" y="173" text-anchor="middle" class="tiny">120 s</text>
-          <rect x="325" y="65" width="205" height="52" rx="12" class="box"/><text x="427.5" y="97" text-anchor="middle" class="label">7 accepted at t = 59</text><path d="M475 117 L475 135" class="wire"/><polygon points="475,145 470,135 480,135" class="head"/><text x="296" y="207" text-anchor="middle" class="sub">previous window [0, 60)</text>
-          <g class="is-new">
-            <rect x="620" y="65" width="220" height="52" rx="12" class="box"/><text x="730" y="97" text-anchor="middle" class="label">candidate at t = 90</text><path d="M668 117 L668 135" class="wire"/><polygon points="668,145 663,135 673,135" class="head"/><text x="668" y="207" text-anchor="middle" class="sub">current window [60, 120)</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">在第 90 秒加入候选</span><span class="lang-en">Place the candidate at 90 seconds</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d4s3t d4s3d">
+            <title id="d4s3t">在第 90 秒加入候选 / Place the candidate at 90 seconds</title>
+            <desc id="d4s3d">菱形是尚未放行的新请求。第 90 秒当前固定窗计数为 0，已过半窗，f=0.5。 The diamond marks a candidate, not an admission. At 90 s the current fixed count is zero and half of the window has elapsed: f=0.5.</desc>
+            <text x="22" y="31" class="key-number">滚动上限 / Rolling limit: 7 / 60 s</text>
+            <path d="M72 137H696" class="axis"/>
+            <path d="M72 130v14" class="axis"/>
+            <text x="72" y="167" text-anchor="middle">0</text>
+            <path d="M228 130v14" class="axis"/>
+            <text x="228" y="167" text-anchor="middle">30</text>
+            <path d="M384 130v14" class="axis"/>
+            <text x="384" y="167" text-anchor="middle">60</text>
+            <path d="M540 130v14" class="axis"/>
+            <text x="540" y="167" text-anchor="middle">90</text>
+            <path d="M696 130v14" class="axis"/>
+            <text x="696" y="167" text-anchor="middle">120</text>
+            <text x="696" y="116" text-anchor="end">t (s)</text>
+            <rect x="72" y="183" width="312" height="38" rx="4" class="old-window"/>
+            <rect x="384" y="183" width="312" height="38" rx="4" class="new-window"/>
+            <text x="228" y="210" text-anchor="middle">前窗 / Previous [0, 60)</text>
+            <text x="540" y="210" text-anchor="middle">当前 / Current [60, 120)</text>
+            <path d="M379 71V136" class="guide"/>
+            <circle cx="379" cy="72" r="3.6" class="point"/>
+            <circle cx="379" cy="81" r="3.6" class="point"/>
+            <circle cx="379" cy="90" r="3.6" class="point"/>
+            <circle cx="379" cy="99" r="3.6" class="point"/>
+            <circle cx="379" cy="108" r="3.6" class="point"/>
+            <circle cx="379" cy="117" r="3.6" class="point"/>
+            <circle cx="379" cy="126" r="3.6" class="point"/>
+            <text x="365" y="82" text-anchor="end" class="key-number">7 次 / 7 at 59 s</text>
+            <path d="M540 109v27" class="guide"/>
+            <path d="M540 98l9 9-9 9-9-9Z" class="candidate"/>
+            <text x="540" y="84" text-anchor="middle" class="key-number">+1 · t = 90 s</text>
+            <text x="380" y="275" text-anchor="middle">f = (90 − 60) / 60 = 0.5      ·      C = 0</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">第 90 秒又来一个请求。当前固定窗口尚无获准请求，已过去的时间比例为 f=(90−60)/60=0.5。下面分别计算估计用量和真实用量。</span><span class="lang-en">At 90 s, current fixed-window count is 0 and f=(90−60)/60=0.5. Compare estimated and actual rolling usage.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s4t d4s4d">
-          <title id="d4s4t">The weighted counter admits the candidate</title>
-          <desc id="d4s4d">A two-counter approximation estimates previous usage as seven times one half. Adding candidate cost gives 4.5, below seven, so it admits.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-          <text x="53" y="47" class="tiny">WINDOW CONTRACT · at most 7 accepted in any rolling 60 s</text>
-          <path d="M110 145 L880 145" class="wire"/><polygon points="890,145 880,150 880,140" class="head"/><path d="M110 137 V153" class="wire"/><text x="110" y="173" text-anchor="middle" class="tiny">0 s</text><path d="M296 137 V153" class="wire"/><text x="296" y="173" text-anchor="middle" class="tiny">30 s</text><path d="M482 137 V153" class="wire"/><text x="482" y="173" text-anchor="middle" class="tiny">60 s</text><path d="M668 137 V153" class="wire"/><text x="668" y="173" text-anchor="middle" class="tiny">90 s</text><path d="M854 137 V153" class="wire"/><text x="854" y="173" text-anchor="middle" class="tiny">120 s</text>
-          <rect x="325" y="65" width="205" height="52" rx="12" class="box"/><text x="427.5" y="97" text-anchor="middle" class="label">7 accepted at t = 59</text><path d="M475 117 L475 135" class="wire"/><polygon points="475,145 470,135 480,135" class="head"/><text x="296" y="207" text-anchor="middle" class="sub">previous window [0, 60)</text>
-          <rect x="620" y="65" width="220" height="52" rx="12" class="box"/><text x="730" y="97" text-anchor="middle" class="label">candidate at t = 90</text><path d="M668 117 L668 135" class="wire"/><polygon points="668,145 663,135 673,135" class="head"/><text x="668" y="207" text-anchor="middle" class="sub">current window [60, 120)</text>
-          <g class="is-new">
-            <rect x="85" y="236" width="365" height="64" rx="12" class="box ok"/><text x="267.5" y="265" text-anchor="middle" class="label">Estimated: 0 + 7 x 0.5 + 1</text><text x="267.5" y="284" text-anchor="middle" class="sub">4.5 &lt;= 7 -&gt; allow</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">两个计数器为什么会放行？</span><span class="lang-en">Why do two counters allow it?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d4s4t d4s4d">
+            <title id="d4s4t">两个计数器为什么会放行？ / Why do two counters allow it?</title>
+            <desc id="d4s4d">按半窗权重估算，0+7×0.5+1=4.5≤7，候选被放行。估算并不知道七个点实际集中在第 59 秒。 The weighted estimate, including candidate cost, is 0+7×0.5+1=4.5≤7. It admits without knowing the seven timestamps.</desc>
+            <text x="22" y="31" class="key-number">滚动上限 / Rolling limit: 7 / 60 s</text>
+            <path d="M72 137H696" class="axis"/>
+            <path d="M72 130v14" class="axis"/>
+            <text x="72" y="167" text-anchor="middle">0</text>
+            <path d="M228 130v14" class="axis"/>
+            <text x="228" y="167" text-anchor="middle">30</text>
+            <path d="M384 130v14" class="axis"/>
+            <text x="384" y="167" text-anchor="middle">60</text>
+            <path d="M540 130v14" class="axis"/>
+            <text x="540" y="167" text-anchor="middle">90</text>
+            <path d="M696 130v14" class="axis"/>
+            <text x="696" y="167" text-anchor="middle">120</text>
+            <text x="696" y="116" text-anchor="end">t (s)</text>
+            <rect x="72" y="183" width="312" height="38" rx="4" class="old-window"/>
+            <rect x="384" y="183" width="312" height="38" rx="4" class="new-window"/>
+            <text x="228" y="210" text-anchor="middle">前窗 / Previous [0, 60)</text>
+            <text x="540" y="210" text-anchor="middle">当前 / Current [60, 120)</text>
+            <path d="M379 71V136" class="guide"/>
+            <circle cx="379" cy="72" r="3.6" class="point"/>
+            <circle cx="379" cy="81" r="3.6" class="point"/>
+            <circle cx="379" cy="90" r="3.6" class="point"/>
+            <circle cx="379" cy="99" r="3.6" class="point"/>
+            <circle cx="379" cy="108" r="3.6" class="point"/>
+            <circle cx="379" cy="117" r="3.6" class="point"/>
+            <circle cx="379" cy="126" r="3.6" class="point"/>
+            <text x="365" y="82" text-anchor="end" class="key-number">7 次 / 7 at 59 s</text>
+            <path d="M540 109v27" class="guide"/>
+            <path d="M540 98l9 9-9 9-9-9Z" class="candidate"/>
+            <text x="540" y="84" text-anchor="middle" class="key-number">+1 · t = 90 s</text>
+            <text x="380" y="310" text-anchor="middle" class="key-number">估计 / Estimate:   0 + 7 × 0.5 + 1 = 4.5 ≤ 7   →   允许 / Allow</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">加权计数得到 0+7×0.5+1=4.5≤7，因此会放行。这已经包含新请求的 cost=1，误差来自对此前请求时间分布的估计。</span><span class="lang-en">The weighted count is 0+7×0.5+1=4.5≤7, so it admits. Candidate cost=1 is included; approximation error remains.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s5t d4s5d">
-          <title id="d4s5t">The exact rolling log would reject</title>
-          <desc id="d4s5d">At t=90, the rolling interval (30,90] still contains all seven requests at 59. The candidate would make eight, so an exact accepted-request log rejects it.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="30" y="22" width="900" height="354" rx="18" class="boundary"/>
-          <text x="53" y="47" class="tiny">WINDOW CONTRACT · at most 7 accepted in any rolling 60 s</text>
-          <path d="M110 145 L880 145" class="wire"/><polygon points="890,145 880,150 880,140" class="head"/><path d="M110 137 V153" class="wire"/><text x="110" y="173" text-anchor="middle" class="tiny">0 s</text><path d="M296 137 V153" class="wire"/><text x="296" y="173" text-anchor="middle" class="tiny">30 s</text><path d="M482 137 V153" class="wire"/><text x="482" y="173" text-anchor="middle" class="tiny">60 s</text><path d="M668 137 V153" class="wire"/><text x="668" y="173" text-anchor="middle" class="tiny">90 s</text><path d="M854 137 V153" class="wire"/><text x="854" y="173" text-anchor="middle" class="tiny">120 s</text>
-          <rect x="325" y="65" width="205" height="52" rx="12" class="box"/><text x="427.5" y="97" text-anchor="middle" class="label">7 accepted at t = 59</text><path d="M475 117 L475 135" class="wire"/><polygon points="475,145 470,135 480,135" class="head"/><text x="296" y="207" text-anchor="middle" class="sub">previous window [0, 60)</text>
-          <rect x="620" y="65" width="220" height="52" rx="12" class="box"/><text x="730" y="97" text-anchor="middle" class="label">candidate at t = 90</text><path d="M668 117 L668 135" class="wire"/><polygon points="668,145 663,135 673,135" class="head"/><text x="668" y="207" text-anchor="middle" class="sub">current window [60, 120)</text>
-          <rect x="85" y="236" width="365" height="64" rx="12" class="box ok"/><text x="267.5" y="265" text-anchor="middle" class="label">Estimated: 0 + 7 x 0.5 + 1</text><text x="267.5" y="284" text-anchor="middle" class="sub">4.5 &lt;= 7 -&gt; allow</text>
-          <g class="is-new">
-            <rect x="505" y="236" width="365" height="64" rx="12" class="box bad"/><text x="687.5" y="265" text-anchor="middle" class="label">Actual: 7 + 1 = 8 &gt; 7</text><text x="687.5" y="284" text-anchor="middle" class="sub">rolling (30, 90] -&gt; deny</text>
-            <text x="480" y="344" text-anchor="middle" class="tiny">reject: an approximate counter advertised as a strict rolling limit</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">哪些点还在真实滚动窗内？</span><span class="lang-en">Which events are still inside the rolling window?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 368" class="board metric" style="--drawing-width:760" role="img" aria-labelledby="d4s5t d4s5d">
+            <title id="d4s5t">哪些点还在真实滚动窗内？ / Which events are still inside the rolling window?</title>
+            <desc id="d4s5d">线段的空心端点不含 30 秒，实心端点包含 90 秒。第 59 秒的七个点均在 (30,90] 内，加上候选共 8&gt;7；精确日志应拒绝。 An open endpoint excludes 30 s and a filled endpoint includes 90 s. All seven past admissions are inside (30,90]; the candidate would make 8&gt;7, so the exact log denies it.</desc>
+            <text x="22" y="31" class="key-number">滚动上限 / Rolling limit: 7 / 60 s</text>
+            <path d="M72 137H696" class="axis"/>
+            <path d="M72 130v14" class="axis"/>
+            <text x="72" y="167" text-anchor="middle">0</text>
+            <path d="M228 130v14" class="axis"/>
+            <text x="228" y="167" text-anchor="middle">30</text>
+            <path d="M384 130v14" class="axis"/>
+            <text x="384" y="167" text-anchor="middle">60</text>
+            <path d="M540 130v14" class="axis"/>
+            <text x="540" y="167" text-anchor="middle">90</text>
+            <path d="M696 130v14" class="axis"/>
+            <text x="696" y="167" text-anchor="middle">120</text>
+            <text x="696" y="116" text-anchor="end">t (s)</text>
+            <rect x="72" y="183" width="312" height="38" rx="4" class="old-window"/>
+            <rect x="384" y="183" width="312" height="38" rx="4" class="new-window"/>
+            <text x="228" y="210" text-anchor="middle">前窗 / Previous [0, 60)</text>
+            <text x="540" y="210" text-anchor="middle">当前 / Current [60, 120)</text>
+            <path d="M379 71V136" class="guide"/>
+            <circle cx="379" cy="72" r="3.6" class="point"/>
+            <circle cx="379" cy="81" r="3.6" class="point"/>
+            <circle cx="379" cy="90" r="3.6" class="point"/>
+            <circle cx="379" cy="99" r="3.6" class="point"/>
+            <circle cx="379" cy="108" r="3.6" class="point"/>
+            <circle cx="379" cy="117" r="3.6" class="point"/>
+            <circle cx="379" cy="126" r="3.6" class="point"/>
+            <text x="365" y="82" text-anchor="end" class="key-number">7 次 / 7 at 59 s</text>
+            <path d="M540 109v27" class="guide"/>
+            <path d="M540 98l9 9-9 9-9-9Z" class="candidate"/>
+            <text x="540" y="84" text-anchor="middle" class="key-number">+1 · t = 90 s</text>
+            <path d="M228 248H540" class="interval"/>
+            <circle cx="228" cy="248" r="5" class="excluded"/>
+            <circle cx="540" cy="248" r="5" class="point"/>
+            <text x="384" y="275" text-anchor="middle">滚动窗 / Rolling (30, 90]</text>
+            <text x="380" y="310" text-anchor="middle" class="key-number">估计 / Estimate:   0 + 7 × 0.5 + 1 = 4.5 ≤ 7   →   允许 / Allow</text>
+            <text x="380" y="346" text-anchor="middle" class="key-number">实际 / Actual:   7 + 1 = 8 &gt; 7   →   拒绝 / Deny</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">真实滚动窗口 (30,90] 仍包含第 59 秒的全部 7 次请求，再加入新请求就是 8>7，应该拒绝。要满足严格限制，必须保留请求时间；两个总计数无法还原已经丢掉的分布。</span><span class="lang-en">The actual interval (30,90] includes all 7 at 59 s; the candidate makes 8>7. A strict contract needs arrival-time information that two counters have discarded.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>加权估计的公式是 <code>C+P×(1−f)+cost</code>，其中 C 为当前固定窗口计数，P 为上一固定窗口计数，f 为当前窗口已过去的时间比例。图中算得 0+7×0.5+1=4.5≤7，因此允许；实际窗口 (30,90] 却会有 7+1=8 次，应该拒绝。再看另一组数字：P=5、C=3、f=0.3，已有请求的估计用量为 6.5，加上新请求后是 7.5&gt;7，必须拒绝。Cloudflare 原文明确假设上一采样期的速率恒定，因此文中观测到的准确率不能当作严格保证。<a href="#ref-6">[6]</a></p></div><div class="lang-en"><p>Use <code>C+P×(1−f)+cost</code>. The diagram estimates 0+7×0.5+1=4.5≤7 and allows, although the real interval (30,90] contains 7+1=8 and must deny. Separately, P=5, C=3, f=0.3 gives 6.5 before the candidate and 7.5&gt;7 afterward: deny. Cloudflare explicitly assumes a constant previous-period rate; observed accuracy is not a guarantee. <a href="#ref-6">[6]</a></p></div></div><h3><span class="lang-zh">精确滑动日志怎样完成一次判定</span><span class="lang-en">Minimal exact-log transition</span></h3><pre data-language="Pseudocode" data-kind="pseudocode"><code class="language-text"># Teaching pseudocode: one authoritative serialized operation
@@ -456,91 +653,66 @@ checkRolling(key, now, uniqueAttempt):
 <tr><td><span class="lang-zh">精确滑动日志</span><span class="lang-en">Exact sliding log</span></td><td><span class="lang-zh">获准请求的时间与唯一标识</span><span class="lang-en">accepted timestamps and unique members</span></td><td><span class="lang-zh">保留请求时间信息；本例每桶最多保存 L 条有效记录</span><span class="lang-en">Retains timing; at most L valid entries per bucket here</span></td></tr>
 <tr><td><span class="lang-zh">漏桶整形</span><span class="lang-en">Leaky-bucket shaping</span></td><td><span class="lang-zh">有界等待队列，或请求调度状态</span><span class="lang-en">bounded queue or scheduling state</span></td><td><span class="lang-zh">让输出更平滑，代价是请求等待，以及超出承受范围时被丢弃</span><span class="lang-en">Smooths output at the cost of delay and rejection</span></td></tr></tbody></table><div class="bilingual"><div class="lang-zh"><p>固定窗口若设 L=7，就可能在第 59.9 秒放行 7 次，第 60.1 秒再放行 7 次，0.2 秒内合计 14 次。不过，按自然日发放免费额度时，固定窗口可能正是所需的规则；若还要保护下游，就再限制突发量。漏桶整形可以用有界队列平滑输出，但 NGINX 的 burst、delay、nodelay 配置会改变请求是否等待以及怎样等待，不能仅凭“漏桶”这个名字，就认为所有配置都会恒速排队。<a href="#ref-7">[7]</a></p></div><div class="lang-en"><p>A fixed L=7 window can admit seven at 59.9s and seven at 60.1s: fourteen in 0.2s. A daily free-use quota may intentionally use fixed windows; protect downstream separately from bursts. Leaky-bucket shaping smooths output with bounded waiting, but NGINX burst, delay, and nodelay alter pacing. The name alone does not guarantee queued constant output. <a href="#ref-7">[7]</a></p></div></div></details></section>
 
-<section><h2><span class="lang-zh">故障路径：确认超额与无法判定要分别处理</span><span class="lang-en">Failure path: separate denial from an unknown decision</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>正常时，即使通过本地粗粒度防护，请求仍要检查共享配额；只有故障时，才按明确约定切换降级方式。</strong> 普通读取可以放宽每用户配额的精度，先保护服务容量；短信等敏感操作则在无法判定时停止服务。<a href="#ref-8">[8]</a></p></div><div class="lang-en"><p><strong>Healthy requests still check shared authority after a local coarse guard; only failures enter the explicit fallback contract.</strong> Ordinary reads may relax per-user accuracy while protecting capacity. Sensitive operations such as SMS stop. <a href="#ref-8">[8]</a></p></div></div><figure class="deck">
+<section><h2><span class="lang-zh">故障路径：确认超额与无法判定要分别处理</span><span class="lang-en">Failure path: separate denial from an unknown decision</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>正常时，即使通过本地粗粒度防护，请求仍要检查共享配额；只有故障时，才按明确约定切换降级方式。</strong> 普通读取可以放宽每用户配额的精度，先保护服务容量；短信等敏感操作则在无法判定时停止服务。<a href="#ref-8">[8]</a></p></div><div class="lang-en"><p><strong>Healthy requests still check shared authority after a local coarse guard; only failures enter the explicit fallback contract.</strong> Ordinary reads may relax per-user accuracy while protecting capacity. Sensitive operations such as SMS stop. <a href="#ref-8">[8]</a></p></div></div><figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s1t d5s1d">
-          <title id="d5s1t">Start from the healthy decision path</title>
-          <desc id="d5s1d">Client sends to Gateway. Gateway checks Redis and forwards an allowed read to Service. Service returns 200 through Gateway to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">FAILURE CONTRACTS · one region</text><circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text><rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">local safety guard</text><path d="M520 60 V121 A80 12 0 0 0 680 121 V60" class="store"/><ellipse cx="600" cy="60" rx="80" ry="12" class="store"/><text x="600" y="96" text-anchor="middle" class="label">Redis</text><text x="600" y="121" text-anchor="middle" class="sub">quota authority</text><rect x="745" y="160" width="160" height="80" rx="12" class="box"/><text x="825" y="197" text-anchor="middle" class="label">Service</text><text x="825" y="216" text-anchor="middle" class="sub">safe plan: 6,000/s</text>
-            <path d="M270 160 L270 98 Q270 90 278 90 L510 90" class="wire"/><polygon points="520,90 510,95 510,85" class="head"/><text x="384" y="80" text-anchor="middle" class="tiny">atomic check</text><path d="M520 116 L328 116 Q320 116 320 124 L320 150" class="wire reply"/><polygon points="320,160 315,150 325,150" class="head reply"/><text x="420" y="136" text-anchor="middle" class="tiny">allow / deny</text>
-            <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">10,000/s</text>
-            <path d="M400 191 L735 191" class="wire"/><polygon points="745,191 735,196 735,186" class="head"/><text x="577" y="182" text-anchor="middle" class="tiny">admitted read</text><path d="M745 209 L410 209" class="wire reply"/><polygon points="400,209 410,204 410,214" class="head reply"/><text x="575" y="229" text-anchor="middle" class="tiny">200</text><path d="M220 209 L81 209" class="wire reply"/><polygon points="71,209 81,204 81,214" class="head reply"/><text x="177" y="229" text-anchor="middle" class="tiny">200</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">正常读取仍然查共享配额</span><span class="lang-en">Healthy reads still check shared quota</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 914 777" class="board" style="--drawing-width:914" role="img" aria-labelledby="d5s1t d5s1d">
+            <title id="d5s1t">正常读取仍然查共享配额 / Healthy reads still check shared quota</title>
+            <desc id="d5s1d">每秒 10,000 次请求到达网关。通过本地防护后仍向 Redis 查配额；获准才调用计划容量为每秒 6,000 次的服务，200 逐跳返回。 10,000 arrivals/s reach the gateway. Passing the local guard still requires a shared Redis decision. Allowed reads reach the service planned for 6,000/s; 200 returns hop by hop.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d5s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d5s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先回到正常请求：通过本地防护后，网关仍要查 Redis，由它统一判断用户配额。业务服务还要单独检查总容量，用户获准不代表服务一定有能力执行。</span><span class="lang-en">Return to the full request path. Healthy traffic passes the local guard and still checks Redis. Per-user quotas and Service capacity are separate budgets.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s2t d5s2d">
-          <title id="d5s2t">Bound the emergency local budget</title>
-          <desc id="d5s2d">The architecture remains. Four gateways each have an emergency local bucket with rate five hundred per second and capacity fifty; the aggregate envelope is 200 plus 2000 times T.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">FAILURE CONTRACTS · one region</text><circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text><rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">local safety guard</text><path d="M520 60 V121 A80 12 0 0 0 680 121 V60" class="store"/><ellipse cx="600" cy="60" rx="80" ry="12" class="store"/><text x="600" y="96" text-anchor="middle" class="label">Redis</text><text x="600" y="121" text-anchor="middle" class="sub">quota authority</text><rect x="745" y="160" width="160" height="80" rx="12" class="box"/><text x="825" y="197" text-anchor="middle" class="label">Service</text><text x="825" y="216" text-anchor="middle" class="sub">safe plan: 6,000/s</text>
-          <path d="M270 160 L270 98 Q270 90 278 90 L510 90" class="wire"/><polygon points="520,90 510,95 510,85" class="head"/><text x="384" y="80" text-anchor="middle" class="tiny">atomic check</text><path d="M520 116 L328 116 Q320 116 320 124 L320 150" class="wire reply"/><polygon points="320,160 315,150 325,150" class="head reply"/><text x="420" y="136" text-anchor="middle" class="tiny">allow / deny</text>
-          <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">10,000/s</text>
-          <path d="M400 191 L735 191" class="wire"/><polygon points="745,191 735,196 735,186" class="head"/><text x="577" y="182" text-anchor="middle" class="tiny">admitted read</text><path d="M745 209 L410 209" class="wire reply"/><polygon points="400,209 410,204 410,214" class="head reply"/><text x="575" y="229" text-anchor="middle" class="tiny">200</text><path d="M220 209 L81 209" class="wire reply"/><polygon points="71,209 81,204 81,214" class="head reply"/><text x="177" y="229" text-anchor="middle" class="tiny">200</text>
-          <g class="is-new">
-            <text x="510" y="269" text-anchor="middle" class="clock">Fallback: each gateway r=500/s, B=50</text>
-            <text x="510" y="292" text-anchor="middle" class="tiny">4 gateways: total admitted over T &lt;= 200 + 2,000T</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">四份本地预算怎样相加？</span><span class="lang-en">How do four local budgets add up?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 650 380" class="board" style="--drawing-width:650" role="img" aria-labelledby="d5s2t d5s2d">
+            <title id="d5s2t">四份本地预算怎样相加？ / How do four local budgets add up?</title>
+            <desc id="d5s2d">四台网关各自持有应急桶，每桶 B=50、r=500/s。四桶合计的突发为 200，速率 2,000/s；上界是 200+2,000T，并非集中共享桶。 Each of four gateways has an emergency bucket with B=50 and r=500/s. Summing the four bounds gives 200+2,000T. The sum is not a new shared bucket.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d5s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d5s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">故障时假设最多有 4 台网关，每台应急桶的 r=500/s、B=50。合计持续速率为 2,000 次/秒，突发额度为 200；这能限制降级流量，却无法继续保证某个用户的共享配额。</span><span class="lang-en">Fallback assumes at most 4 gateways, each r=500/s and B=50: aggregate rate 2,000/s, burst 200. It protects capacity but cannot preserve a user’s shared quota.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s3t d5s3d">
-          <title id="d5s3t">A timeout is an unknown decision</title>
-          <desc id="d5s3d">Redis check times out as observed by Gateway. The added red route represents failure of the check, not an HTTP response from Redis. Normal paths remain as context.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">FAILURE CONTRACTS · one region</text><circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text><rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">local safety guard</text><path d="M520 60 V121 A80 12 0 0 0 680 121 V60" class="store"/><ellipse cx="600" cy="60" rx="80" ry="12" class="store"/><text x="600" y="96" text-anchor="middle" class="label">Redis</text><text x="600" y="121" text-anchor="middle" class="sub">quota authority</text><rect x="745" y="160" width="160" height="80" rx="12" class="box"/><text x="825" y="197" text-anchor="middle" class="label">Service</text><text x="825" y="216" text-anchor="middle" class="sub">safe plan: 6,000/s</text>
-          <path d="M270 160 L270 98 Q270 90 278 90 L510 90" class="wire"/><polygon points="520,90 510,95 510,85" class="head"/><text x="384" y="80" text-anchor="middle" class="tiny">atomic check</text><path d="M520 116 L328 116 Q320 116 320 124 L320 150" class="wire reply"/><polygon points="320,160 315,150 325,150" class="head reply"/><text x="420" y="136" text-anchor="middle" class="tiny">allow / deny</text>
-          <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">10,000/s</text>
-          <path d="M400 191 L735 191" class="wire"/><polygon points="745,191 735,196 735,186" class="head"/><text x="577" y="182" text-anchor="middle" class="tiny">admitted read</text><path d="M745 209 L410 209" class="wire reply"/><polygon points="400,209 410,204 410,214" class="head reply"/><text x="575" y="229" text-anchor="middle" class="tiny">200</text><path d="M220 209 L81 209" class="wire reply"/><polygon points="71,209 81,204 81,214" class="head reply"/><text x="177" y="229" text-anchor="middle" class="tiny">200</text>
-          <text x="510" y="269" text-anchor="middle" class="clock">Fallback: each gateway r=500/s, B=50</text>
-          <text x="510" y="292" text-anchor="middle" class="tiny">4 gateways: total admitted over T &lt;= 200 + 2,000T</text>
-          <g class="is-new">
-            <path d="M600 133 L600 140.5 Q600 148 592.5 148 L361 148 Q360 148 360 149 L360 150" class="wire fail"/><polygon points="360,160 355,150 365,150" class="head fail"/><text x="710" y="146" text-anchor="middle" class="tiny">timeout: unknown</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">Redis 超时只表示网关不知道结果，额度可能已经扣除。因此不能盲目重试判定。绿色正常路径保留作参照，接下来普通读取按故障策略降级，敏感接口停止处理。</span><span class="lang-en">A Redis timeout leaves the decision unknown and may follow a debit. Do not blindly retry. Green paths remain as context; reads use fallback and sensitive APIs stop.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">5 毫秒没有答复意味着什么？</span><span class="lang-en">What does silence at 5 ms mean?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 664 525" class="board" style="--drawing-width:664" role="img" aria-labelledby="d5s3t d5s3d">
+            <title id="d5s3t">5 毫秒没有答复意味着什么？ / What does silence at 5 ms mean?</title>
+            <desc id="d5s3d">网关发起检查，5 ms 截止时没有收到结果。超时是网关本地观察，不是 Redis 的拒绝回复；可能已扣减。 The gateway sends the check but has no reply by its 5 ms deadline. This is a local timeout, not a Redis deny; the debit may have committed.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d5s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d5s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">Redis 超时只表示网关不知道结果，额度可能已经扣除。因此不能盲目重试判定。图中短虚线落在网关自己这一列：5 ms 内没有收到判定结果，不是 Redis 回复“拒绝”。</span><span class="lang-en">A Redis timeout leaves the decision unknown and may follow a debit. Do not blindly retry. The short-dashed loop is at the gateway: no decision arrived by 5 ms. Redis has not replied “deny.”</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s4t d5s4d">
-          <title id="d5s4t">Sensitive APIs stop at Gateway</title>
-          <desc id="d5s4d">On a failed decision for a sensitive API, Gateway returns 503 to Client without forwarding to Service. This is an alternative to the green read fallback path.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">FAILURE CONTRACTS · one region</text><circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text><rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">local safety guard</text><path d="M520 60 V121 A80 12 0 0 0 680 121 V60" class="store"/><ellipse cx="600" cy="60" rx="80" ry="12" class="store"/><text x="600" y="96" text-anchor="middle" class="label">Redis</text><text x="600" y="121" text-anchor="middle" class="sub">quota authority</text><rect x="745" y="160" width="160" height="80" rx="12" class="box"/><text x="825" y="197" text-anchor="middle" class="label">Service</text><text x="825" y="216" text-anchor="middle" class="sub">safe plan: 6,000/s</text>
-          <path d="M270 160 L270 98 Q270 90 278 90 L510 90" class="wire"/><polygon points="520,90 510,95 510,85" class="head"/><text x="384" y="80" text-anchor="middle" class="tiny">atomic check</text><path d="M520 116 L328 116 Q320 116 320 124 L320 150" class="wire reply"/><polygon points="320,160 315,150 325,150" class="head reply"/><text x="420" y="136" text-anchor="middle" class="tiny">allow / deny</text>
-          <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">10,000/s</text>
-          <path d="M400 191 L735 191" class="wire"/><polygon points="745,191 735,196 735,186" class="head"/><text x="577" y="182" text-anchor="middle" class="tiny">admitted read</text><path d="M745 209 L410 209" class="wire reply"/><polygon points="400,209 410,204 410,214" class="head reply"/><text x="575" y="229" text-anchor="middle" class="tiny">200</text><path d="M220 209 L81 209" class="wire reply"/><polygon points="71,209 81,204 81,214" class="head reply"/><text x="177" y="229" text-anchor="middle" class="tiny">200</text>
-          <text x="510" y="269" text-anchor="middle" class="clock">Fallback: each gateway r=500/s, B=50</text>
-          <text x="510" y="292" text-anchor="middle" class="tiny">4 gateways: total admitted over T &lt;= 200 + 2,000T</text>
-          <path d="M600 133 L600 140.5 Q600 148 592.5 148 L361 148 Q360 148 360 149 L360 150" class="wire fail"/><polygon points="360,160 355,150 365,150" class="head fail"/><text x="710" y="146" text-anchor="middle" class="tiny">timeout: unknown</text>
-          <g class="is-new">
-            <path d="M250 240 L250 272 Q250 280 242 280 L93 280 Q85 280 85 272 L85 211 Q85 209 83 209 L81 209" class="wire fail"/><polygon points="71,209 81,204 81,214" class="head fail"/><text x="275" y="301" text-anchor="middle" class="tiny">503: dependency failed</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">短信等敏感接口若无法确认配额，网关就返回 503，不再调用业务服务。这里并未确认用户超额，因此不同于返回 429 的分支；红色响应直接从网关回到客户端。</span><span class="lang-en">Sensitive APIs such as SMS stop at Gateway with 503 when quota cannot be checked. This differs from a confirmed over-quota 429. Service is not called.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">敏感接口为何返回 503？</span><span class="lang-en">Why does a sensitive API return 503?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 682 608" class="board" style="--drawing-width:682" role="img" aria-labelledby="d5s4t d5s4d">
+            <title id="d5s4t">敏感接口为何返回 503？ / Why does a sensitive API return 503?</title>
+            <desc id="d5s4d">配额无法确认时，网关向客户端返回 503 而不调用敏感服务。这与确认额度不足时返回 429 不同。 Without a known decision the gateway returns 503, not 429, and never invokes the sensitive service.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d5s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d5s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">短信等敏感接口若无法确认配额，网关就返回 503，不再调用业务服务。这里并未确认用户超额，因此不同于返回 429 的分支；标着 503 的短虚线直接从网关回到客户端。</span><span class="lang-en">Sensitive APIs such as SMS stop at Gateway with 503 when quota cannot be checked. This differs from a confirmed over-quota 429. Service is not called.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s5t d5s5d">
-          <title id="d5s5t">Bounded reads and closed sensitive APIs</title>
-          <desc id="d5s5d">The complete diagram contains alternative policies: bounded read fallback reaches Service and returns through Gateway; sensitive requests return 503. At one second the fallback envelope is 2200, and membership changes invalidate the budget.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="125" y="20" width="810" height="360" rx="18" class="boundary"/><text x="145" y="44" class="tiny">FAILURE CONTRACTS · one region</text><circle cx="45" cy="176" r="12" class="box"/><path d="M25 222 Q45 190 65 222" class="wire"/><text x="45" y="244" text-anchor="middle" class="label">Client</text><rect x="220" y="160" width="180" height="80" rx="12" class="box"/><text x="310" y="197" text-anchor="middle" class="label">Gateway</text><text x="310" y="216" text-anchor="middle" class="sub">local safety guard</text><path d="M520 60 V121 A80 12 0 0 0 680 121 V60" class="store"/><ellipse cx="600" cy="60" rx="80" ry="12" class="store"/><text x="600" y="96" text-anchor="middle" class="label">Redis</text><text x="600" y="121" text-anchor="middle" class="sub">quota authority</text><rect x="745" y="160" width="160" height="80" rx="12" class="box"/><text x="825" y="197" text-anchor="middle" class="label">Service</text><text x="825" y="216" text-anchor="middle" class="sub">safe plan: 6,000/s</text>
-          <path d="M270 160 L270 98 Q270 90 278 90 L510 90" class="wire"/><polygon points="520,90 510,95 510,85" class="head"/><text x="384" y="80" text-anchor="middle" class="tiny">atomic check</text><path d="M520 116 L328 116 Q320 116 320 124 L320 150" class="wire reply"/><polygon points="320,160 315,150 325,150" class="head reply"/><text x="420" y="136" text-anchor="middle" class="tiny">allow / deny</text>
-          <path d="M71 191 L210 191" class="wire"/><polygon points="220,191 210,196 210,186" class="head"/><text x="177" y="182" text-anchor="middle" class="tiny">10,000/s</text>
-          <path d="M400 191 L735 191" class="wire"/><polygon points="745,191 735,196 735,186" class="head"/><text x="577" y="182" text-anchor="middle" class="tiny">admitted read</text><path d="M745 209 L410 209" class="wire reply"/><polygon points="400,209 410,204 410,214" class="head reply"/><text x="575" y="229" text-anchor="middle" class="tiny">200</text><path d="M220 209 L81 209" class="wire reply"/><polygon points="71,209 81,204 81,214" class="head reply"/><text x="177" y="229" text-anchor="middle" class="tiny">200</text>
-          <text x="510" y="269" text-anchor="middle" class="clock">Fallback: each gateway r=500/s, B=50</text>
-          <text x="510" y="292" text-anchor="middle" class="tiny">4 gateways: total admitted over T &lt;= 200 + 2,000T</text>
-          <path d="M600 133 L600 140.5 Q600 148 592.5 148 L361 148 Q360 148 360 149 L360 150" class="wire fail"/><polygon points="360,160 355,150 365,150" class="head fail"/><text x="710" y="146" text-anchor="middle" class="tiny">timeout: unknown</text>
-          <path d="M250 240 L250 272 Q250 280 242 280 L93 280 Q85 280 85 272 L85 211 Q85 209 83 209 L81 209" class="wire fail"/><polygon points="71,209 81,204 81,214" class="head fail"/><text x="275" y="301" text-anchor="middle" class="tiny">503: dependency failed</text>
-          <g class="is-new">
-            <text x="510" y="334" text-anchor="middle" class="clock">1 s: 200 + 2,000 = 2,200 &lt; 6,000 planned work/s</text>
-            <text x="510" y="359" text-anchor="middle" class="tiny">Freeze membership; include burst; restore authority gradually</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">把突发也算进去，降级流量在 1 秒内最多获准 200+2,000=2,200 次，低于本例每秒 6,000 次的容量计划。但瞬间仍可能进入 200 次请求，需要并发保护。若扩到 8 台网关，上界就会翻倍，因此故障期间要控制实例成员变化。</span><span class="lang-en">Over 1 s, fallback allows at most 200+2,000=2,200 against the teaching plan of 6,000/s; concurrency protection must still absorb the instant 200. Eight gateways double the envelope, so membership changes must be controlled.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">哪些请求能在故障时继续？</span><span class="lang-en">Which requests may proceed during an outage?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 527 670" class="board" style="--drawing-width:527" role="img" aria-labelledby="d5s5t d5s5d">
+            <title id="d5s5t">哪些请求能在故障时继续？ / Which requests may proceed during an outage?</title>
+            <desc id="d5s5d">敏感操作停在网关并返回 503。普通读仅在本地应急桶有额度时转发。四台网关一秒上界 2,200，小于 6,000/s 的计划；瞬时突发 200 仍需并发保护。 Sensitive requests stop with 503. Only reads within local emergency credit reach the service. Four gateways admit at most 2,200 in one second against a plan of 6,000/s; the instant burst of 200 still needs a concurrency guard.</desc>
+            <image class="paper" href="../assets/diagrams/ch04/d5s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch04/d5s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">短虚线标出故障时的两种选择。敏感接口直接返回 503；普通读只有在本地额度内才转发，成功后 200 经网关返回客户端。把突发也算进去，降级流量在 1 秒内最多获准 200+2,000=2,200 次，低于本例每秒 6,000 次的容量计划。但瞬间仍可能进入 200 次请求，需要并发保护。若扩到 8 台网关，上界就会翻倍，因此故障期间要控制实例成员变化。</span><span class="lang-en">Short-dashed branches are alternatives on failure. Sensitive APIs return 503; only reads within the local budget reach Service, and a 200 returns through Gateway. Over 1 s, fallback allows at most 200+2,000=2,200 against the teaching plan of 6,000/s; concurrency protection must still absorb the instant 200. Eight gateways double the envelope, so membership changes must be controlled.</span></figcaption>
       </div>
     </figure><h3><span class="lang-zh">把允许、确认超额、无法判定写成代码</span><span class="lang-en">Write the three return paths</span></h3><pre data-language="Pseudocode" data-kind="pseudocode"><code class="language-text"># Teaching pseudocode: every admitted request still faces Service capacity
 

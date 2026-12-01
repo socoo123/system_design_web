@@ -36,6 +36,11 @@ export default function D2Block({ chart }: { chart: string }) {
             svgEl.style.height = "auto";
             svgEl.setAttribute("preserveAspectRatio", "xMidYMid meet");
             svgEl.setAttribute("role", "img");
+            const label = /^# alt:[ \t]*(.+)/.exec(source)?.[1].trim();
+            if (label) {
+              svgEl.setAttribute("aria-label", label);
+              svgEl.style.setProperty("--drawing-width", String(svgEl.viewBox.baseVal.width));
+            }
           }
           setPhase("done");
         } catch (err) {

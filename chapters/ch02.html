@@ -6,7 +6,7 @@
   <title>Ch02 · 从零扩展到百万用户</title>
   <link rel="icon" href="../favicon.ico" sizes="48x48">
   <link rel="stylesheet" href="../assets/css/style.css">
-  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261120-3">
+  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261201">
   <script src="../assets/js/boot.js"></script>
 </head>
 <body>
@@ -45,119 +45,66 @@
 </section>
 
 <section><h2><span class="lang-zh">第一步：拆出数据库，再解决应用内的会话状态</span><span class="lang-en">Step 1: separate the database, then remove app-local state</span></h2>
-<figure class="deck">
+<div class="bilingual"><div class="lang-zh"><p>时序图从上往下读：实线是请求，铜色虚线是返回。最后两帧看组件连接；红色虚线表示取消粘滞后会走错实例。</p></div><div class="lang-en"><p>Read timelines from top to bottom: solid arrows are requests and copper dashed arrows are replies. The last two frames show connections; the red dashed alternative sends this session to the wrong instance.</p></div></div>
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="a1t a1d">
-          <title id="a1t">One process and a local database on one host</title>
-          <desc id="a1d">The client sends GET /home to a single app process. The process runs SQL on a database on the same host, the rows come back to the process, and the process returns 200 OK to the client. One host crash takes down both the process and the only copy of the data.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="270" y="20" width="592" height="148" rx="18" class="boundary"/>
-          <text x="284" y="38" class="tiny">ONE HOST · one process · one disk</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App process</text><text x="355" y="112" text-anchor="middle" class="sub">HTTP + SQL</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Local DB</text><text x="770" y="121" text-anchor="middle" class="sub">same host</text>
-          <path d="M70 190 L240 190 Q248 190 248 182 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/><text x="160" y="183" text-anchor="middle" class="tiny">GET /home</text>
-          <path d="M420 82 L700 82" class="wire"/><polygon points="710,82 700,87 700,77" class="head"/><text x="565" y="75" text-anchor="middle" class="tiny">SQL</text>
-          <g class="is-new">
-            <path d="M710 106 L430 106" class="wire reply"/><polygon points="420,106 430,101 430,111" class="head reply"/><text x="565" y="122" text-anchor="middle" class="tiny">rows</text>
-            <path d="M290 110 L272 110 Q264 110 264 118 L264 202 Q264 210 256 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="160" y="226" text-anchor="middle" class="tiny">200 OK</text>
-            <text x="300" y="200" class="tiny">peak ≈ 9.3 cores &gt; 8 · one crash = total outage</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">一次请求，在同一台主机内完成</span><span class="lang-en">A request on one host</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 630 547" class="board" style="--drawing-width:630" role="img" aria-labelledby="a1t a1d">
+            <title id="a1t">一次请求，在同一台主机内完成 / A request on one host</title>
+            <desc id="a1d">客户端发起 GET；应用查同机数据库，收到行后才返回 200。峰值约 9.3 核，超过单机的 8 核。 The app queries its local database and returns 200 after the rows arrive. About 9.3 peak cores exceed the eight-core host.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/a1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/a1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先走通最简单的请求：GET 到达应用进程，进程查询本机数据库，拿到行数据后向客户端返回 200。平均负载约需 0.93 个 CPU 核，单机还能承载；峰值约需 9.3 核，已经超过 8 核主机。此时只要进程或磁盘发生一次故障，全站就会不可用。</span><span class="lang-en">First stroke: a closed loop. GET enters the process, SQL hits the local database, rows come back to the process, and 200 returns to the client. About 0.93 cores fit at the average. About 9.3 cores at the peak exceed 8, and one process or disk failure takes the whole site down.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="a2t a2d">
-          <title id="a2t">Split the app host from the database host</title>
-          <desc id="a2d">The same client, app process, and database, now on two hosts joined by a private network. GET /home reaches the app, SQL crosses a network hop; 0.5 ms is a historical RTT example, not SQL latency, rows return to the app, and 200 returns to the client. The database is still a single copy.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App process</text><text x="355" y="112" text-anchor="middle" class="sub">HTTP + SQL</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">DB</text><text x="770" y="121" text-anchor="middle" class="sub">one copy</text>
-          <path d="M70 190 L240 190 Q248 190 248 182 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/><text x="160" y="183" text-anchor="middle" class="tiny">GET /home</text>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 202 Q264 210 256 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="160" y="226" text-anchor="middle" class="tiny">200 OK</text>
-          <path d="M710 106 L430 106" class="wire reply"/><polygon points="420,106 430,101 430,111" class="head reply"/><text x="565" y="122" text-anchor="middle" class="tiny">rows</text>
-          <g class="is-new">
-            <rect x="272" y="26" width="166" height="134" rx="14" class="boundary"/>
-            <text x="284" y="44" class="tiny">APP HOST</text>
-            <rect x="692" y="26" width="156" height="134" rx="14" class="boundary"/>
-            <text x="704" y="44" class="tiny">DB HOST</text>
-            <path d="M420 82 L700 82" class="wire"/><polygon points="710,82 700,87 700,77" class="head"/><text x="565" y="75" text-anchor="middle" class="tiny">SQL · RTT example</text>
-            <text x="300" y="200" class="tiny">separate cores · separate failure domains</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">拆成两台主机，多一次网络往返</span><span class="lang-en">Split hosts add a network round trip</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 650 547" class="board" style="--drawing-width:650" role="img" aria-labelledby="a2t a2d">
+            <title id="a2t">拆成两台主机，多一次网络往返 / Split hosts add a network round trip</title>
+            <desc id="a2d">相同的 GET 和 SQL 改走独立主机；0.5 ms 是历史网络 RTT 的例子，不是 SQL 延迟。数据库仍只有一份。 The same query now crosses a private network. The historical 0.5 ms RTT excludes SQL execution; the database is still a single copy.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/a2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/a2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先把应用和数据库放到两台主机上，组件仍是原来的组件。SQL 查询因此多了一次网络往返；图中的 0.5 ms 只是 Dean 在 2009 年给出的历史数量级，不含查询执行时间。拆开主机后，两者可以分别使用自己的 CPU，也有了各自的故障域，代价是多一跳网络，并非延迟更低。数据库仍然只有一份。</span><span class="lang-en">Split the hosts; add no component. SQL gains a network hop; 0.5 ms is Dean’s historical 2009 RTT example, excluding query execution. What it buys is separate cores and separate failure domains for the app and the database, not lower latency. The database is still one copy.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="a3t a3d">
-          <title id="a3t">Add a load balancer; the app is still stateful</title>
-          <desc id="a3d">The client sends GET /home to a load balancer, which forwards it to App 1. App 1 keeps the session in its own memory. SQL goes to the single database and rows come back. The 200 returns from App 1 through the load balancer to the client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">session in RAM</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">DB</text><text x="770" y="121" text-anchor="middle" class="sub">one copy</text>
-          <path d="M420 82 L700 82" class="wire"/><polygon points="710,82 700,87 700,77" class="head"/><text x="565" y="75" text-anchor="middle" class="tiny">SQL</text>
-          <path d="M710 106 L430 106" class="wire reply"/><polygon points="420,106 430,101 430,111" class="head reply"/><text x="565" y="122" text-anchor="middle" class="tiny">rows</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION</text>
-            <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">health check</text>
-            <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-            <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-            <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-            <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">请求和响应都经过负载均衡器</span><span class="lang-en">The balancer carries both directions</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 810 731" class="board" style="--drawing-width:810" role="img" aria-labelledby="a3t a3d">
+            <title id="a3t">请求和响应都经过负载均衡器 / The balancer carries both directions</title>
+            <desc id="a3d">LB 将 GET 转给通过健康检查的 App 1。SQL 返回后，200 经 LB 返回；会话仍在 App 1 的内存中。 The LB forwards to healthy App 1, which keeps the session in RAM. The rows return to App 1, then 200 travels back through the LB.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/a3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/a3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">加入负载均衡器（LB）后，请求和响应都经过它。应用此时仍然有状态：会话表只保存在 App 1 的内存里，请求换到另一台机器，就无法识别这个用户。</span><span class="lang-en">Add the load balancer; the reply goes back through it too. The app is still marked stateful: the session table lives in App 1’s own memory, so any other machine would not know this user.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="a4t a4d">
-          <title id="a4t">A second app exposes the session problem</title>
-          <desc id="a4d">The load balancer can forward to App 1 or App 2. App 1 holds the session for sid=8f3, so the balancer pins that cookie to App 1. Without stickiness, a request that lands on App 2 finds no session and the user looks logged out. Both apps still depend on one database.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">sticky</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">session in RAM</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">DB</text><text x="770" y="121" text-anchor="middle" class="sub">one copy</text>
-          <path d="M420 82 L700 82" class="wire"/><polygon points="710,82 700,87 700,77" class="head"/><text x="565" y="75" text-anchor="middle" class="tiny">SQL</text>
-          <path d="M710 106 L430 106" class="wire reply"/><polygon points="420,106 430,101 430,111" class="head reply"/><text x="565" y="122" text-anchor="middle" class="tiny">rows</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <text x="242" y="136" text-anchor="end" class="tiny">sid=8f3 → App 1</text>
-          <g class="is-new">
-            <rect x="290" y="266" width="130" height="72" rx="12" class="box bad"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">no session</text>
-            <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-            <text x="242" y="262" text-anchor="end" class="tiny">round-robin</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">增加实例，会话不会跟着迁移</span><span class="lang-en">A second instance does not inherit the session</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1124 210" class="board" style="--drawing-width:1124" role="img" aria-labelledby="a4t a4d">
+            <title id="a4t">增加实例，会话不会跟着迁移 / A second instance does not inherit the session</title>
+            <desc id="a4d">LB 将 sid=8f3 固定给持有会话的 App 1。若轮询到 App 2，找不到该会话；加实例没有复制进程内存。 The LB pins sid=8f3 to App 1. Sending that same cookie to App 2 by round robin would find no session.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/a4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/a4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">峰值约需 9.3 个 CPU 核，因此要增加第二台应用。但 sid=8f3 的会话只在 App 1 内存中，负载均衡器只能暂时把这个会话固定到 App 1。若不保持这种粘滞关系，请求落到 App 2 后就会找不到会话，用户看起来像是退出了登录。</span><span class="lang-en">About 9.3 cores at the peak force the second app. The session lives only in App 1’s memory, so the balancer pins sid=8f3 to App 1. Without stickiness, a request that lands on App 2 looks logged out.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="a5t a5d">
-          <title id="a5t">Load-balanced apps, local sessions, one database</title>
-          <desc id="a5d">Complete picture for this stage. The client reaches the load balancer, which pins this session to App 1; App 2 has no session for this user. Both apps query the one database, which is marked as a single point of failure. The 200 returns through the load balancer to the client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">sticky</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">session in RAM</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box bad"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">no session</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">DB</text><text x="770" y="121" text-anchor="middle" class="sub">one copy</text>
-          <path d="M420 82 L700 82" class="wire"/><polygon points="710,82 700,87 700,77" class="head"/><text x="565" y="75" text-anchor="middle" class="tiny">SQL</text>
-          <path d="M710 106 L430 106" class="wire reply"/><polygon points="420,106 430,101 430,111" class="head reply"/><text x="565" y="122" text-anchor="middle" class="tiny">rows</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <text x="242" y="136" text-anchor="end" class="tiny">sid=8f3 → App 1</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · stateful app tier</text>
-            <path d="M420 302 L672 302 Q680 302 680 294 L680 126 Q680 118 688 118 L700 118" class="wire"/><polygon points="710,118 700,123 700,113" class="head"/>
-            <rect x="842" y="82" width="56" height="20" rx="10" class="badge"/><text x="870" y="96" text-anchor="middle" class="badge-text">SPOF</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">两台应用，仍只有一份数据库</span><span class="lang-en">Two apps still share one database</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1345 210" class="board" style="--drawing-width:1345" role="img" aria-labelledby="a5t a5d">
+            <title id="a5t">两台应用，仍只有一份数据库 / Two apps still share one database</title>
+            <desc id="a5d">同一会话粘滞到 App 1，其他会话可到 App 2。两台应用的 SQL 都依赖同一份数据库；响应经 LB 返回。 The LB pins this session to App 1; other sessions can use App 2. Both issue SQL against the same database, a single point of failure. The reply goes back through the LB.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/a5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/a5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">这一阶段的完整方案是：负载均衡器、两台有状态应用和一台数据库，200 响应经负载均衡器返回客户端。两台应用依赖的仍是同一台数据库，所以数据库的单点故障（SPOF）还在，下一组图先处理这个问题。</span><span class="lang-en">The complete picture for this stage: a load balancer, two stateful apps, one database, and a 200 back through the balancer. Both apps depend on the same database, so its SPOF is still there. The next deck deals with it first.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>A1→A5 沿着同一条请求路径逐步演进：本机数据库 → 独立数据库 → 负载均衡器 → 两台应用。拆出数据库能隔离资源竞争；要让请求自由切换应用实例，还需要让会话不再依附某个进程。会话粘滞能暂时保持登录体验，但实例一旦故障，内存中的会话仍会丢失。负载均衡器自身和数据库也需要可用性方案，不能把“加了 LB”当成扩展已经完成。</p></div><div class="lang-en"><p>A1→A5 preserve the request chain: local DB → separate DB → LB → two apps. Separating the DB isolates resource contention; scaling the app requires sessions independent of a process. Stickiness can temporarily preserve login continuity but cannot survive loss of that process. The LB and database also need availability plans.</p></div></div>
@@ -166,142 +113,66 @@
 
 <section><h2><span class="lang-zh">第二步：加入旁路缓存，并区分读己之写</span><span class="lang-en">Step 2: cache-aside and read-your-writes</span></h2>
 <div class="bilingual"><div class="lang-zh"><p>图 B1→B5 逐步分出三条读取路径：允许旧数据的请求，命中缓存就直接返回；未命中时，由应用查询副本，再回填缓存；要求读到自己已确认写入的请求，则绕过缓存，访问有资格提供这次读取的当前主库。必须先确定读取要求，再查缓存。否则，一旦旧缓存命中，后面的位点检查就全被跳过了。</p></div><div class="lang-en"><p>B1→B5 separate three paths: stale-ok cache hits; misses read the replica and fill the cache; read-your-writes bypasses cache for an eligible current primary. Classify before lookup, or an old hit evades every position check.</p></div></div>
-<figure class="deck">
+<div class="bilingual"><div class="lang-zh"><p>先看应用把读取分到哪里。架构图的虚线日志表示异步复制；时序图的铜色虚线表示返回，红色虚线指出错误分流。</p></div><div class="lang-en"><p>Follow the read decision at the app. Dashed log arrows are asynchronous replication; on the timeline copper dashes are replies and red dashes mark the misclassified read.</p></div></div>
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="b1t b1d">
-          <title id="b1t">Every read and write still hits one database</title>
-          <desc id="b1d">Same picture as before. App 1 sends both SELECT and INSERT to the single primary, and the 200 returns through the load balancer. App 2 follows the same paths for its own users. The peak of 2,199 reads is written next to a read budget of 400.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">sticky</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">session in RAM</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">session in RAM</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Primary</text><text x="770" y="121" text-anchor="middle" class="sub">all reads + writes</text>
-          <path d="M420 104 L700 104" class="wire"/><polygon points="710,104 700,109 700,99" class="head"/><text x="702" y="97" text-anchor="end" class="tiny">SELECT · INSERT</text>
-          <g class="is-new">
-            <text x="770" y="172" text-anchor="middle" class="tiny">2,199 peak reads vs budget 400</text>
-            <text x="770" y="190" text-anchor="middle" class="clock">= 5.5× over</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">所有读写挤在同一库</span><span class="lang-en">Every read and write hits one database</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1346 152" class="board" style="--drawing-width:1346" role="img" aria-labelledby="b1t b1d">
+            <title id="b1t">所有读写挤在同一库 / Every read and write hits one database</title>
+            <desc id="b1d">只画持有本次会话的 App 1。每秒 2,199 次读集中于预算 400 次的主库，约为预算的 5.5 倍；写入也走同一库。 App 1 represents the pinned session. At 2,199 reads/s against a 400/s budget, the primary faces about 5.5× its read budget while also taking writes.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/b1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/b1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">这一帧先不加组件，只把负载标在唯一的数据库旁：峰值每秒 2,199 次读，预算只有 400 次，是预算的约 5.5 倍。App 2 也走同样的路径；图上只画持有这次会话 sid 的 App 1。</span><span class="lang-en">This frame adds no box. It writes the bill on the only database: 2,199 peak reads against a budget of 400, 5.5×. App 2 follows the same paths; only App 1, which holds this sid, is drawn.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="b2t b2d">
-          <title id="b2t">Add an async read replica</title>
-          <desc id="b2d">Writes and read-your-writes still go from App 1 to the primary. Reads that may be stale go from App 1 to the new replica. The primary ships its log to the replica asynchronously, so the replica can lag.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">sticky</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">session in RAM</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">session in RAM</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Primary</text><text x="770" y="121" text-anchor="middle" class="sub">writes · ryw</text>
-          <path d="M420 104 L700 104" class="wire"/><polygon points="710,104 700,109 700,99" class="head"/><text x="702" y="97" text-anchor="end" class="tiny">writes · ryw</text>
-          <g class="is-new">
-            <path d="M710 196 V246 A60 12 0 0 0 830 246 V196" class="store"/><ellipse cx="770" cy="196" rx="60" ry="12" class="store"/><text x="770" y="231" text-anchor="middle" class="label">Replica</text><text x="770" y="249" text-anchor="middle" class="sub">async · may lag</text>
-            <path d="M770 138 L770 173" class="wire async"/><polygon points="770,183 765,173 775,173" class="head async"/><text x="780" y="166" text-anchor="start" class="tiny">log</text>
-            <path d="M420 122 L652 122 Q660 122 660 130 L660 214 Q660 222 668 222 L700 222" class="wire"/><polygon points="710,222 700,227 700,217" class="head"/><text x="668" y="170" text-anchor="start" class="tiny">stale-ok SELECT</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">读副本能分流，不能承诺最新</span><span class="lang-en">Replicas offload reads, not freshness</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1064 195" class="board" style="--drawing-width:1064" role="img" aria-labelledby="b2t b2d">
+            <title id="b2t">读副本能分流，不能承诺最新 / Replicas offload reads, not freshness</title>
+            <desc id="b2d">写入和读己之写走主库，允许旧值的读取走副本。主库异步发送日志；副本可能落后。 Writes and read-your-writes go to the primary; stale-tolerant reads may use the replica. Dashed log shipping is asynchronous.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/b2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/b2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">加入异步副本后，写入和读己之写仍访问主库，允许旧数据的读取才访问副本。主库到副本的日志复制用虚线表示：主库已经确认写入时，副本可能还没有应用对应的日志。</span><span class="lang-en">Add an async replica. Writes and read-your-writes stay on the primary; reads that may be stale go to the replica. The log from primary to replica is dashed: after the primary acks, the replica may still be behind.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="b3t b3d">
-          <title id="b3t">Add a look-aside cache beside the app</title>
-          <desc id="b3d">App 1 classifies the consistency requirement before any cache lookup. Read-your-writes carry min_pos and bypass cache to a fresh snapshot at the current primary. Only stale-ok reads use cache; misses go from App 1 to the replica and replies return through App 1, LB, and Client. The cache never queries a database.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · look-aside cache</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">sticky</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">session in RAM</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">session in RAM</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Primary</text><text x="770" y="121" text-anchor="middle" class="sub">writes · ryw</text>
-          <path d="M710 196 V246 A60 12 0 0 0 830 246 V196" class="store"/><ellipse cx="770" cy="196" rx="60" ry="12" class="store"/><text x="770" y="231" text-anchor="middle" class="label">Replica</text><text x="770" y="249" text-anchor="middle" class="sub">async · may lag</text>
-          <path d="M770 138 L770 173" class="wire async"/><polygon points="770,183 765,173 775,173" class="head async"/><text x="780" y="166" text-anchor="start" class="tiny">log</text>
-          <path d="M420 104 L700 104" class="wire"/><polygon points="710,104 700,109 700,99" class="head"/><text x="702" y="97" text-anchor="end" class="tiny">ryw only</text>
-          <path d="M420 136 L652 136 Q660 136 660 144 L660 214 Q660 222 668 222 L700 222" class="wire"/><polygon points="710,222 700,227 700,217" class="head"/><text x="668" y="170" text-anchor="start" class="tiny">miss · stale-ok</text>
-          <g class="is-new">
-            <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">look-aside</text>
-            <path d="M420 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="455" y="57" text-anchor="middle" class="tiny">weak</text>
-            <path d="M490 80 L430 80" class="wire reply"/><polygon points="420,80 430,75 430,85" class="head reply"/><text x="455" y="96" text-anchor="middle" class="tiny">weak hit</text>
-          <text x="452" y="306" class="tiny">ryw: min_pos before cache lookup</text><path d="M710 118 L430 118" class="wire reply"/><polygon points="420,118 430,113 430,123" class="head reply"/><path d="M710 240 L652 240 Q644 240 644 232 L644 160 Q644 152 636 152 L401 152 Q400 152 400 151 L400 150" class="wire reply"/><polygon points="400,140 405,150 395,150" class="head reply"/></g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">先判断读取下界，再决定查不查缓存</span><span class="lang-en">Classify the read before looking in cache</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 681 364" class="board" style="--drawing-width:681" role="img" aria-labelledby="b3t b3d">
+            <title id="b3t">先判断读取下界，再决定查不查缓存 / Classify the read before looking in cache</title>
+            <desc id="b3d">有 min_pos 的读己之写绕过缓存，在当前主库核验历史和新快照。其余读取可以查缓存，未命中时由应用读副本，不由缓存代理。 A read-your-writes request bypasses cache and verifies min_pos in a fresh primary snapshot. The app checks cache only for stale-tolerant reads and reads the replica on a miss.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/b3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/b3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先按一致性要求分流，再查询缓存：读己之写请求携带 min_pos，绕过缓存访问当前主库；允许旧数据的请求才查询 Cache，未命中时由应用查询副本。本章使用旁路缓存，缓存自己不会连接数据库。</span><span class="lang-en">Classify consistency first: read-your-writes carry min_pos and bypass cache to the current primary. Only stale-ok reads consult Cache; the app sends misses to the replica. In this cache-aside design, Cache never queries a database.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="b4t b4d">
-          <title id="b4t">The stale-read window after a committed write</title>
-          <desc id="b4d">User 42 has just posted: the primary committed post 9 and the 201 is already back. The async log has not reached the replica, and the cache delete is still in flight. The author’s next GET is incorrectly classified as stale-ok, so App 1 reads the replica, gets rows without post 9, and returns a 200 with the old timeline through the load balancer.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · stale window</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">sticky</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">user 42</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">session in RAM</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">DEL in flight</text>
-          <path d="M420 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="455" y="57" text-anchor="middle" class="tiny">DEL</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Primary</text><text x="770" y="121" text-anchor="middle" class="sub">post 9 committed</text>
-          <path d="M710 196 V246 A60 12 0 0 0 830 246 V196" class="store"/><ellipse cx="770" cy="196" rx="60" ry="12" class="store"/><text x="770" y="231" text-anchor="middle" class="label">Replica</text><text x="770" y="249" text-anchor="middle" class="sub">no post 9 yet</text>
-          <path d="M420 104 L700 104" class="wire"/><polygon points="710,104 700,109 700,99" class="head"/><text x="702" y="97" text-anchor="end" class="tiny">① INSERT ✓</text>
-          <g class="is-new">
-            <path d="M770 138 L770 173" class="wire async"/><polygon points="770,183 765,173 775,173" class="head async"/><text x="780" y="166" text-anchor="start" class="clock">lag Δ</text>
-            <path d="M420 122 L652 122 Q660 122 660 130 L660 214 Q660 222 668 222 L700 222" class="wire"/><polygon points="710,222 700,227 700,217" class="head"/><text x="668" y="170" text-anchor="start" class="tiny">② GET stale-ok</text>
-            <path d="M710 240 L648 240 Q640 240 640 232 L640 164 Q640 156 632 156 L403 156 Q400 156 400 153 L400 150" class="wire reply"/><polygon points="400,140 405,150 395,150" class="head reply"/>
-            <text x="520" y="150" text-anchor="middle" class="tiny">old rows</text>
-            <text x="272" y="160" text-anchor="start" class="tiny">200 · old timeline</text>
-            <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">201 之后，为什么还会读到旧帖列表？</span><span class="lang-en">Why can a GET after 201 still return an old feed?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 846 915" class="board" style="--drawing-width:846" role="img" aria-labelledby="b4t b4d">
+            <title id="b4t">201 之后，为什么还会读到旧帖列表？ / Why can a GET after 201 still return an old feed?</title>
+            <desc id="b4d">用户 42 发布 post 9 并已收到 201；删键和复制尚未完成。应用误把下一次 GET 当作允许旧值，副本不含 post 9，用户收到旧列表和 200。 User 42 has received 201 for post 9 while cache deletion and replication are in flight. App 1 misclassifies the next GET as stale-tolerant and returns the replica’s old feed with 200.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/b4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/b4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">主库已经提交 post 9，并返回了 201，但复制日志和缓存删键请求都还在路上。如果把作者紧接着发起的 GET 错当成允许旧数据的读取，就会访问尚未追平的副本。旧行数据回到 App 1，用户最终收到的虽然是 200，正文却仍是没有新帖的旧时间线。</span><span class="lang-en">The primary has committed post 9 and the 201 is back. The log is still in flight and the cache delete has not landed. The author’s next GET is incorrectly treated as stale-ok and sent to the replica; old rows return to App 1, and the 200 carries the old timeline back to the user.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="b5t b5d">
-          <title id="b5t">Complete picture: cache, primary, and replica</title>
-          <desc id="b5d">App 1 classifies the consistency requirement before any cache lookup. Read-your-writes carry min_pos and bypass cache to a fresh snapshot at the current primary. Only stale-ok reads use cache; misses go from App 1 to the replica and replies return through App 1, LB, and Client. The cache never queries a database.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · three read paths</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">sticky</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">session in RAM</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">session in RAM</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Primary</text><text x="770" y="121" text-anchor="middle" class="sub">writes · ryw</text>
-          <path d="M710 196 V246 A60 12 0 0 0 830 246 V196" class="store"/><ellipse cx="770" cy="196" rx="60" ry="12" class="store"/><text x="770" y="231" text-anchor="middle" class="label">Replica</text><text x="770" y="249" text-anchor="middle" class="sub">async lag Δ</text>
-          <path d="M770 138 L770 173" class="wire async"/><polygon points="770,183 765,173 775,173" class="head async"/><text x="780" y="166" text-anchor="start" class="tiny">log</text>
-          <path d="M420 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="455" y="57" text-anchor="middle" class="tiny">weak·DEL</text>
-          <path d="M490 80 L430 80" class="wire reply"/><polygon points="420,80 430,75 430,85" class="head reply"/><text x="455" y="96" text-anchor="middle" class="tiny">weak hit</text>
-          <path d="M420 104 L700 104" class="wire"/><polygon points="710,104 700,109 700,99" class="head"/><text x="702" y="97" text-anchor="end" class="tiny">ryw only</text>
-          <path d="M420 136 L652 136 Q660 136 660 144 L660 214 Q660 222 668 222 L700 222" class="wire"/><polygon points="710,222 700,227 700,217" class="head"/><text x="668" y="170" text-anchor="start" class="tiny">miss · stale-ok</text>
-          <g class="is-new">
-            <text x="452" y="306" class="tiny">ryw: min_pos → fresh primary snapshot</text>
-            <text x="452" y="326" class="tiny">origin ≈ 2,083 × 10% + 116 = 324.3/s</text>
-          <path d="M710 118 L430 118" class="wire reply"/><polygon points="420,118 430,113 430,123" class="head reply"/><path d="M710 240 L652 240 Q644 240 644 232 L644 160 Q644 152 636 152 L401 152 Q400 152 400 151 L400 150" class="wire reply"/><polygon points="400,140 405,150 395,150" class="head reply"/></g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">每秒 2,199 次读，哪些会回源？</span><span class="lang-en">Which of 2,199 reads/s reach the origin?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1192 303" class="board" style="--drawing-width:1192" role="img" aria-labelledby="b5t b5d">
+            <title id="b5t">每秒 2,199 次读，哪些会回源？ / Which of 2,199 reads/s reach the origin?</title>
+            <desc id="b5d">116 次读己之写绕过缓存；其余 2,083 次可接受旧值。90% 命中率下未命中约 208.3 次/秒，与 116 合计 324.3，不把同一次读算两遍。 116 read-your-writes reads/s bypass cache. Of 2,083 stale-tolerant reads/s, a 90% hit rate leaves 208.3 misses/s. The two disjoint origin routes add to 324.3/s.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/b5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/b5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">最后一帧先按读取下界分流：每秒 116 次读己之写绕过缓存，核验主库；其余 2,083 次允许旧数据的读取才查缓存，未命中时查询副本。按 90% 命中率估算，若回源集中到主库，总量为 2,083×10%+116=324.3 次/秒；116 次读己之写已经单独计入，不能再算一次缓存未命中。此时会话仍保存在应用内存里。</span><span class="lang-en">The final frame classifies by bound first: 116 read-your-writes reads bypass cache and check the primary; 2,083 stale-ok reads use cache and send misses to the replica. At the assumed 90% hit rate, consolidated primary load is 2,083×10%+116=324.3/s, with no duplicated misses. Sessions remain in app memory.</span></figcaption>
       </div>
     </figure><h3><span class="lang-zh">本章所说的“强读”，到底保证什么</span><span class="lang-en">What “strong read” means here</span></h3>
@@ -359,133 +230,54 @@
 </section>
 
 <section><h2><span class="lang-zh">第三步：把会话移出应用，把通知移出同步请求</span><span class="lang-en">Step 3: externalize sessions and queue notifications</span></h2>
-<figure class="deck">
+<div class="bilingual"><div class="lang-zh"><p>每一栏放大同一套系统的一条路径。实线是同步依赖；铜色返回线仅用于时序图，标有投递或日志的虚线不阻塞调用方。</p></div><div class="lang-en"><p>Each panel isolates a path through the same system. Solid links are synchronous dependencies. Copper replies appear on the timeline; dashed delivery and log links run off the caller’s path.</p></div></div>
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="c1t c1d">
-          <title id="c1t">Sessions still live inside the app processes</title>
-          <desc id="c1d">The previous complete picture: load balancer, two apps, cache, primary, and replica. The load balancer must stay sticky because each app keeps its sessions in its own memory. There is no shared session store and no queue yet.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · sessions still local</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">sticky</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">session in RAM</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">session in RAM</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">weak</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Primary</text><text x="770" y="121" text-anchor="middle" class="sub">writes · ryw</text>
-          <path d="M710 196 V246 A60 12 0 0 0 830 246 V196" class="store"/><ellipse cx="770" cy="196" rx="60" ry="12" class="store"/><text x="770" y="231" text-anchor="middle" class="label">Replica</text><text x="770" y="249" text-anchor="middle" class="sub">async</text>
-          <path d="M770 138 L770 173" class="wire async"/><polygon points="770,183 765,173 775,173" class="head async"/><text x="780" y="166" text-anchor="start" class="tiny">log</text>
-          <path d="M420 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="455" y="57" text-anchor="middle" class="tiny">weak</text>
-          <path d="M490 80 L430 80" class="wire reply"/><polygon points="420,80 430,75 430,85" class="head reply"/><text x="455" y="96" text-anchor="middle" class="tiny">weak hit</text>
-          <path d="M420 104 L700 104" class="wire"/><polygon points="710,104 700,109 700,99" class="head"/>
-          <path d="M420 122 L652 122 Q660 122 660 130 L660 214 Q660 222 668 222 L700 222" class="wire"/><polygon points="710,222 700,227 700,217" class="head"/>
-          <g class="is-new">
-            <text x="136" y="366" class="tiny">sticky: every request is pinned to the app that holds its session</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">同一用户为什么还得回到 App 1？</span><span class="lang-en">Why must this user return to App 1?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1214 669" class="board" style="--drawing-width:1214" role="img" aria-labelledby="c1t c1d">
+            <title id="c1t">同一用户为什么还得回到 App 1？ / Why must this user return to App 1?</title>
+            <desc id="c1d">LB 将 sid=8f3 固定到 App 1；App 2 无法读取另一进程的会话。下方数据路径与前一阶段相同。 The LB pins sid=8f3 to App 1 because App 2 cannot read another process’s memory. The lower panel shows the unchanged cache, primary and replica paths.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/c1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/c1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先沿用上一阶段的完整方案，只标出尚未解决的问题：会话表仍在某台应用进程的内存里，所以这个用户的每次请求都必须固定到那台进程。</span><span class="lang-en">The base is the previous complete picture. The new label names the problem: every request is still pinned to one process, because that process holds the session table.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="c2t c2d">
-          <title id="c2t">Move sessions into a shared store</title>
-          <desc id="c2d">Both apps become stateless. Each app looks up the sid in a shared session store, so the load balancer can send the user to either app. Cache, primary, and replica stay as they were.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · stateless apps</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box ok"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">stateless</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box ok"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">stateless</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">weak</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Primary</text><text x="770" y="121" text-anchor="middle" class="sub">writes · ryw</text>
-          <path d="M710 196 V246 A60 12 0 0 0 830 246 V196" class="store"/><ellipse cx="770" cy="196" rx="60" ry="12" class="store"/><text x="770" y="231" text-anchor="middle" class="label">Replica</text><text x="770" y="249" text-anchor="middle" class="sub">async</text>
-          <path d="M770 138 L770 173" class="wire async"/><polygon points="770,183 765,173 775,173" class="head async"/><text x="780" y="166" text-anchor="start" class="tiny">log</text>
-          <path d="M420 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="455" y="57" text-anchor="middle" class="tiny">weak</text>
-          <path d="M490 80 L430 80" class="wire reply"/><polygon points="420,80 430,75 430,85" class="head reply"/><text x="455" y="96" text-anchor="middle" class="tiny">weak hit</text>
-          <path d="M420 104 L700 104" class="wire"/><polygon points="710,104 700,109 700,99" class="head"/>
-          <path d="M420 122 L652 122 Q660 122 660 130 L660 214 Q660 222 668 222 L700 222" class="wire"/><polygon points="710,222 700,227 700,217" class="head"/>
-          <g class="is-new">
-            <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-            <path d="M419 134 L444 134 Q452 134 452 142 L452 184 Q452 192 460 192 L484 192" class="wire"/><polygon points="494,192 484,197 484,187" class="head"/>
-            <path d="M420 274 L444 274 Q452 274 452 266 L452 222 Q452 214 460 214 L484 214" class="wire"/><polygon points="494,214 484,219 484,209" class="head"/><text x="473" y="207" text-anchor="middle" class="tiny">sid</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">两台应用用同一个 sid 找到同一份会话</span><span class="lang-en">Either app can resolve the same session</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1214 669" class="board" style="--drawing-width:1214" role="img" aria-labelledby="c2t c2d">
+            <title id="c2t">两台应用用同一个 sid 找到同一份会话 / Either app can resolve the same session</title>
+            <desc id="c2d">会话独立存放；两台应用都能凭 sid 查到同一会话。约 2,315 次/秒的会话读不挤占主库 400 次/秒的读取预算。 Both apps look up the same sid in a shared session store. The roughly 2,315 session reads/s do not consume the primary’s 400 reads/s budget.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/c2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/c2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">把会话移到共享存储后，两台应用都能用 sid 查到同一个用户，负载均衡器便不再需要保持会话粘滞。本例不把会话查询放回主库：峰值约为每秒 2,315 次会话读，已经是 400 次读取预算的约 5.8 倍。</span><span class="lang-en">Sessions move into a shared store. Either app can look up the same sid, so the balancer no longer needs stickiness. Do not put sessions back on the primary: about 2,315 session reads at the peak is 5.8× the 400 budget.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="c3t c3d">
-          <title id="c3t">Add an outbox relay and an async queue</title>
-          <desc id="c3d">POST /posts: App 1 inserts the post and an outbox row on the primary in one transaction, deletes the author’s cache key, and returns 201 through the load balancer. A relay reads the outbox from the primary and publishes to the queue asynchronously. The queue is not on the client’s reply path. Read-only paths are dimmed.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · write path</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box ok"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">stateless</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box ok"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">stateless</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">POST</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">201</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M419 134 L444 134 Q452 134 452 142 L452 184 Q452 192 460 192 L484 192" class="wire"/><polygon points="494,192 484,197 484,187" class="head"/>
-          <path d="M420 274 L444 274 Q452 274 452 266 L452 222 Q452 214 460 214 L484 214" class="wire"/><polygon points="494,214 484,219 484,209" class="head"/><text x="473" y="207" text-anchor="middle" class="tiny">sid</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Primary</text><text x="770" y="121" text-anchor="middle" class="sub">post + outbox</text>
-          <path d="M710 196 V246 A60 12 0 0 0 830 246 V196" class="store"/><ellipse cx="770" cy="196" rx="60" ry="12" class="store"/><text x="770" y="231" text-anchor="middle" class="label">Replica</text><text x="770" y="249" text-anchor="middle" class="sub">async</text>
-          <path d="M770 138 L770 173" class="wire async"/><polygon points="770,183 765,173 775,173" class="head async"/><text x="780" y="166" text-anchor="start" class="tiny">log</text>
-          <path d="M420 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="455" y="57" text-anchor="middle" class="tiny">DEL</text>
-          <path d="M490 80 L430 80" class="wire reply muted"/><polygon points="420,80 430,75 430,85" class="head reply muted"/>
-          <path d="M420 104 L700 104" class="wire"/><polygon points="710,104 700,109 700,99" class="head"/><text x="702" y="97" text-anchor="end" class="tiny">INSERT</text>
-          <path d="M420 122 L652 122 Q660 122 660 130 L660 214 Q660 222 668 222 L700 222" class="wire muted"/><polygon points="710,222 700,227 700,217" class="head muted"/>
-          <g class="is-new">
-            <path d="M718 300 h104 a18 18 0 0 1 0 36 h-104 a18 18 0 0 1 0 -36" class="queue"/><path d="M812 309 v18" class="queue"/><path d="M804 309 v18" class="queue"/><path d="M796 309 v18" class="queue"/><text x="754" y="324" text-anchor="middle" class="label">Queue</text>
-            <path d="M830 100 L896 100 Q904 100 904 108 L904 274 Q904 282 896 282 L774 282 Q770 282 770 286 L770 290" class="wire async"/><polygon points="770,300 765,290 775,290" class="head async"/><text x="786" y="276" text-anchor="start" class="tiny">outbox relay</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">201 确认提交，不等待异步投递</span><span class="lang-en">201 acknowledges commit, not delivery</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1321 915" class="board" style="--drawing-width:1321" role="img" aria-labelledby="c3t c3d">
+            <title id="c3t">201 确认提交，不等待异步投递 / 201 acknowledges commit, not delivery</title>
+            <desc id="c3d">应用先原子提交帖子及 outbox，再尽力删缓存并通过 LB 返回 201。Relay 从已提交的 outbox 读取并独立发布，队列不在返回路径上。 The app commits post and outbox atomically, makes a best-effort cache deletion and returns 201 through the LB. A relay independently reads committed outbox rows and publishes to the queue.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/c3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/c3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">发帖时，应用在主库中把帖子和 outbox 记录放进同一个事务提交，再尽力删除缓存键，向客户端返回表示提交结果的 201。转发程序（relay）随后从 outbox 读取记录，沿虚线投递到队列。这样，帖子和待投递的意图会一起保存下来；relay 需要重试，也可能重复投递。</span><span class="lang-en">The POST writes only the primary: the post and an outbox row commit in one transaction, cache deletion is best effort, and 201 reports the commit. A relay reads the outbox row and publishes it to the queue (dashed). The intent survives with the post; the relay retries and may publish duplicates.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="c4t c4d">
-          <title id="c4t">Complete picture before sharding</title>
-          <desc id="c4d">Complete picture so far. The client reaches either stateless app through the load balancer. Apps read the shared session, use the look-aside cache, write the primary, and may read the replica. The outbox relay feeds the queue, and a worker consumes it at least once to notify followers. The 201 does not wait for the worker.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · complete before sharding</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="52" width="130" height="88" rx="12" class="box ok"/><text x="355" y="93" text-anchor="middle" class="label">App 1</text><text x="355" y="112" text-anchor="middle" class="sub">stateless</text>
-          <rect x="290" y="266" width="130" height="72" rx="12" class="box ok"/><text x="355" y="299" text-anchor="middle" class="label">App 2</text><text x="355" y="318" text-anchor="middle" class="sub">stateless</text>
-          <path d="M224 182 L240 182 Q248 182 248 174 L248 92 Q248 84 256 84 L280 84" class="wire"/><polygon points="290,84 280,89 280,79" class="head"/>
-          <path d="M290 110 L272 110 Q264 110 264 118 L264 192 Q264 200 256 200 L240 200" class="wire reply"/><polygon points="230,200 240,195 240,205" class="head reply"/>
-          <path d="M224 218 L240 218 Q248 218 248 226 L248 294 Q248 302 256 302 L280 302" class="wire"/><polygon points="290,302 280,307 280,297" class="head"/>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">weak</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M419 134 L444 134 Q452 134 452 142 L452 184 Q452 192 460 192 L484 192" class="wire"/><polygon points="494,192 484,197 484,187" class="head"/>
-          <path d="M420 274 L444 274 Q452 274 452 266 L452 222 Q452 214 460 214 L484 214" class="wire"/><polygon points="494,214 484,219 484,209" class="head"/><text x="473" y="207" text-anchor="middle" class="tiny">sid</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M710 64 V122 A60 12 0 0 0 830 122 V64" class="store"/><ellipse cx="770" cy="64" rx="60" ry="12" class="store"/><text x="770" y="103" text-anchor="middle" class="label">Primary</text><text x="770" y="121" text-anchor="middle" class="sub">writes · ryw</text>
-          <path d="M710 196 V246 A60 12 0 0 0 830 246 V196" class="store"/><ellipse cx="770" cy="196" rx="60" ry="12" class="store"/><text x="770" y="231" text-anchor="middle" class="label">Replica</text><text x="770" y="249" text-anchor="middle" class="sub">async</text>
-          <path d="M770 138 L770 173" class="wire async"/><polygon points="770,183 765,173 775,173" class="head async"/><text x="780" y="166" text-anchor="start" class="tiny">log</text>
-          <path d="M420 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="455" y="57" text-anchor="middle" class="tiny">weak / DEL</text>
-          <path d="M490 80 L430 80" class="wire reply"/><polygon points="420,80 430,75 430,85" class="head reply"/><text x="455" y="96" text-anchor="middle" class="tiny">weak hit</text>
-          <path d="M420 104 L700 104" class="wire"/><polygon points="710,104 700,109 700,99" class="head"/><text x="702" y="97" text-anchor="end" class="tiny">write · ryw</text>
-          <path d="M420 122 L652 122 Q660 122 660 130 L660 214 Q660 222 668 222 L700 222" class="wire"/><polygon points="710,222 700,227 700,217" class="head"/><text x="668" y="170" text-anchor="start" class="tiny">stale-ok</text>
-          <path d="M718 300 h104 a18 18 0 0 1 0 36 h-104 a18 18 0 0 1 0 -36" class="queue"/><path d="M812 309 v18" class="queue"/><path d="M804 309 v18" class="queue"/><path d="M796 309 v18" class="queue"/><text x="754" y="324" text-anchor="middle" class="label">Queue</text>
-          <path d="M830 100 L896 100 Q904 100 904 108 L904 274 Q904 282 896 282 L774 282 Q770 282 770 286 L770 290" class="wire async"/><polygon points="770,300 765,290 775,290" class="head async"/><text x="786" y="276" text-anchor="start" class="tiny">outbox relay</text>
-          <g class="is-new">
-            <rect x="490" y="293" width="120" height="50" rx="12" class="box alt"/><text x="550" y="315" text-anchor="middle" class="label">Worker</text><text x="550" y="334" text-anchor="middle" class="sub">notify</text>
-            <path d="M700 318 L620 318" class="wire async"/><polygon points="610,318 620,313 620,323" class="head async"/><text x="655" y="311" text-anchor="middle" class="tiny">at-least-once</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">分片之前，写入和通知已经解耦</span><span class="lang-en">Before sharding, posting and notification are decoupled</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1630 883" class="board" style="--drawing-width:1630" role="img" aria-labelledby="c4t c4d">
+            <title id="c4t">分片之前，写入和通知已经解耦 / Before sharding, posting and notification are decoupled</title>
+            <desc id="c4d">三行分别展示入口与会话、读取与提交、异步通知；各行的应用和主库是同一组件。基线每秒 116 次写低于 800 个事务的预算。 The rows show ingress, storage and delivery; repeated app and primary labels are the same components. 201 need not wait for at-least-once worker delivery. Baseline writes are 116/s versus 800 transactions/s.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/c4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/c4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">分片前的完整方案包括：无状态应用、共享会话、旁路缓存、主库和副本，以及 outbox relay、队列和 worker。201 的返回路径不经过 worker，客户端不用等待通知完成。此时峰值每秒 116 次写仍低于 800 个事务的预算，因此还没有分片。</span><span class="lang-en">The complete picture before any shard: stateless apps, shared sessions, look-aside cache, primary and replica, outbox relay, queue, and worker. The 201 does not pass through the worker. The write peak of 116 is still under 800, so there are no shards.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>会话共享后，任意应用都能通过 <code>(sid,user_id,expires_at)</code> 记录识别用户。会话存储故障、无法完成身份验证时，必须拒绝访问，不能因为缓存里有内容就当作已经授权。按每次请求查一次会话计算，峰值约需每秒 2,315 次会话读，因此共享存储需要独立的容量和故障预算。</p><p>如果要求撤销会话后立即生效，读取会话时还必须避免命中旧副本或旧缓存。若使用签名令牌，则需要较短的有效期或撤销机制。</p></div><div class="lang-en"><p>A shared <code>(sid,user_id,expires_at)</code> record lets any app serve the user. Failed identity validation closes access; cached content is not authorization. One lookup per request adds about 2,315 session reads/s and needs its own capacity and failure budget. Immediate session revocation also requires avoiding stale session replicas/caches; signed tokens need short lifetimes or revocation support.</p></div></div>
@@ -517,151 +309,54 @@ worker(event):
 
 <section><h2><span class="lang-zh">第四步：写入超过预算后，再讨论数据分片</span><span class="lang-en">Step 4: revisit sharding when the write budget changes</span></h2>
 <div class="bilingual"><div class="lang-zh"><p>基础场景每秒只有 116 次前台写，每份数据约 200 GB，这两个数字都还不要求分片。接下来另换一组假设：100 万日活用户，每人每天写 50 条消息，峰值为 <code>1,000,000×50/86,400×10≈5,787/s</code>。若每个分片每秒能处理 800 个事务，且前台写入理想均匀，分片数的下界就是 ⌈5,787/800⌉=8。图中只画两片，用来说明路由方式。</p></div><div class="lang-en"><p>The baseline 116 foreground writes/s and 200 GB per copy do not directly force sharding. In a separately changed scenario, 1M DAU each write 50 messages/day: <code>1,000,000×50/86,400×10≈5,787/s</code> peak. At 800 transactions/s per shard, the ideal uniform foreground-write lower bound is ceil(5,787/800)=8. The diagram draws two shards only to explain routing.</p></div></div>
-<figure class="deck">
+<div class="bilingual"><div class="lang-zh"><p>分栏重复出现的应用和数据库不是额外实例。沿实线找同步请求，沿带标签的虚线找复制或后台投递。</p></div><div class="lang-en"><p>Repeated app and database labels across panels are not extra instances. Follow solid arrows for the request and labeled dashes for replication or background delivery.</p></div></div>
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1t d1d">
-          <title id="d1t">One primary’s write budget breaks under the messaging assumption</title>
-          <desc id="d1d">The pre-shard picture, redrawn with one app box standing for all stateless apps. A callout next to the primary states the new assumption: 50 messages per daily active give 5,787 peak writes, over the 800 write budget.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · before the split</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="150" width="130" height="100" rx="12" class="box ok"/><text x="355" y="197" text-anchor="middle" class="label">App ×N</text><text x="355" y="216" text-anchor="middle" class="sub">stateless</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M508 300 h94 a18 18 0 0 1 0 36 h-94 a18 18 0 0 1 0 -36" class="queue"/><path d="M592 309 v18" class="queue"/><path d="M584 309 v18" class="queue"/><path d="M576 309 v18" class="queue"/><text x="539" y="324" text-anchor="middle" class="label">Queue</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">POST</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">201</text>
-          <path d="M228 190 L280 190" class="wire"/><polygon points="290,190 280,195 280,185" class="head"/>
-          <path d="M290 210 L239 210" class="wire reply"/><polygon points="229,210 239,205 239,215" class="head reply"/>
-          <path d="M320 150 L320 72 Q320 64 328 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="405" y="57" text-anchor="middle" class="tiny">weak · DEL</text>
-          <path d="M490 80 L344 80 Q336 80 336 88 L336 140" class="wire reply"/><polygon points="336,150 331,140 341,140" class="head reply"/><text x="413" y="96" text-anchor="middle" class="tiny">hit</text>
-          <path d="M390 150 L390 120 Q390 112 398 112 L640 112" class="wire"/><text x="548" y="106" text-anchor="middle" class="tiny">SQL</text>
-          <path d="M640 112 L672 112" class="wire"/><polygon points="682,112 672,117 672,107" class="head"/>
-          <path d="M420 204 L484 204" class="wire"/><polygon points="494,204 484,209 484,199" class="head"/><text x="457" y="197" text-anchor="middle" class="tiny">sid</text>
-          <path d="M730 132 L730 167" class="wire async"/><polygon points="730,177 725,167 735,167" class="head async"/>
-          <path d="M778 106 L792 106 Q800 106 800 114 L800 268 Q800 276 792 276 L561.5 276 Q555 276 555 282.5 L555 289" class="wire async"/><polygon points="555,299 550,289 560,289" class="head async"/><text x="690" y="270" text-anchor="middle" class="tiny">outbox relay</text>
-          <path d="M620 318 L672 318" class="wire async"/><polygon points="682,318 672,323 672,313" class="head async"/><text x="651" y="311" text-anchor="middle" class="tiny">work</text>
-          <path d="M682 60 V116 A48 12 0 0 0 778 116 V60" class="store"/><ellipse cx="730" cy="60" rx="48" ry="12" class="store"/><text x="730" y="98" text-anchor="middle" class="label">Primary</text><text x="730" y="116" text-anchor="middle" class="sub">all users</text>
-          <path d="M682 190 V236 A48 12 0 0 0 778 236 V190" class="store"/><ellipse cx="730" cy="190" rx="48" ry="12" class="store"/><text x="730" y="231" text-anchor="middle" class="label">Replica</text>
-          <rect x="682" y="293" width="120" height="50" rx="12" class="box alt"/><text x="742" y="315" text-anchor="middle" class="label">Worker</text><text x="742" y="334" text-anchor="middle" class="sub">notify</text>
-          <g class="is-new">
-            <rect x="796" y="36" width="140" height="50" rx="10" class="box bad"/>
-            <text x="866" y="56" text-anchor="middle" class="tiny">assume 50 msg/DAU</text>
-            <text x="866" y="74" text-anchor="middle" class="tiny">5,787 writes &gt; 800</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">更换负载假设，首先耗尽写预算</span><span class="lang-en">A different workload exhausts the write budget</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1590 883" class="board" style="--drawing-width:1590" role="img" aria-labelledby="d1t d1d">
+            <title id="d1t">更换负载假设，首先耗尽写预算 / A different workload exhausts the write budget</title>
+            <desc id="d1d">拓扑尚未分片；App ×N 表示同一组无状态应用。若每位日活用户每天发 50 条消息，5,787 次峰值写/秒超过单主库 800/s 的预算。 App ×N denotes the same stateless tier; all users still share one primary. At 50 messages per DAU per day, 5,787 peak writes/s exceed its 800 transactions/s budget.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/d1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/d1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">组件暂时不变，只把多台应用合并画成一个“App ×N”，腾出图上的位置。主库旁标出替换后的假设：每名日活用户每天写 50 条消息，峰值每秒 5,787 次写，已经超过 800 个事务的预算。此时还没有拆分数据。</span><span class="lang-en">Nothing new is added; the apps collapse into one “App ×N” box to make room. The new assumption sits beside the primary: 50 messages per daily active, 5,787 peak writes, over 800. This stroke does not split data yet.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2t d2d">
-          <title id="d2t">Split the primary into two user_id shards</title>
-          <desc id="d2d">The old primary becomes shard A for one hash range of user_id, with its replica. Shard B appears for the other range, with its own replica. The app routes each request by user_id to exactly one shard. Cache, session, queue, and worker remain.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · user_id shards</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="150" width="130" height="100" rx="12" class="box ok"/><text x="355" y="197" text-anchor="middle" class="label">App ×N</text><text x="355" y="216" text-anchor="middle" class="sub">stateless</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M508 300 h94 a18 18 0 0 1 0 36 h-94 a18 18 0 0 1 0 -36" class="queue"/><path d="M592 309 v18" class="queue"/><path d="M584 309 v18" class="queue"/><path d="M576 309 v18" class="queue"/><text x="539" y="324" text-anchor="middle" class="label">Queue</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M228 190 L280 190" class="wire"/><polygon points="290,190 280,195 280,185" class="head"/>
-          <path d="M290 210 L239 210" class="wire reply"/><polygon points="229,210 239,205 239,215" class="head reply"/>
-          <path d="M320 150 L320 72 Q320 64 328 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="405" y="57" text-anchor="middle" class="tiny">weak · DEL</text>
-          <path d="M490 80 L344 80 Q336 80 336 88 L336 140" class="wire reply"/><polygon points="336,150 331,140 341,140" class="head reply"/><text x="413" y="96" text-anchor="middle" class="tiny">hit</text>
-          <path d="M390 150 L390 120 Q390 112 398 112 L640 112" class="wire"/><text x="548" y="106" text-anchor="middle" class="tiny">route by user_id</text>
-          <path d="M640 112 L672 112" class="wire"/><polygon points="682,112 672,117 672,107" class="head"/>
-          <path d="M420 204 L484 204" class="wire"/><polygon points="494,204 484,209 484,199" class="head"/><text x="457" y="197" text-anchor="middle" class="tiny">sid</text>
-          <path d="M730 132 L730 167" class="wire async"/><polygon points="730,177 725,167 735,167" class="head async"/>
-          <path d="M778 106 L792 106 Q800 106 800 114 L800 268 Q800 276 792 276 L561.5 276 Q555 276 555 282.5 L555 289" class="wire async"/><polygon points="555,299 550,289 560,289" class="head async"/><text x="690" y="270" text-anchor="middle" class="tiny">outbox relay</text>
-          <path d="M620 318 L672 318" class="wire async"/><polygon points="682,318 672,323 672,313" class="head async"/><text x="651" y="311" text-anchor="middle" class="tiny">work</text>
-          <path d="M682 60 V116 A48 12 0 0 0 778 116 V60" class="store"/><ellipse cx="730" cy="60" rx="48" ry="12" class="store"/><text x="730" y="98" text-anchor="middle" class="label">Shard A</text><text x="730" y="116" text-anchor="middle" class="sub">hash 00–7f</text>
-          <path d="M682 190 V236 A48 12 0 0 0 778 236 V190" class="store"/><ellipse cx="730" cy="190" rx="48" ry="12" class="store"/><text x="730" y="231" text-anchor="middle" class="label">Replica A</text>
-          <rect x="682" y="293" width="120" height="50" rx="12" class="box alt"/><text x="742" y="315" text-anchor="middle" class="label">Worker</text><text x="742" y="334" text-anchor="middle" class="sub">fan-out</text>
-          <g class="is-new">
-            <path d="M822 60 V116 A48 12 0 0 0 918 116 V60" class="store"/><ellipse cx="870" cy="60" rx="48" ry="12" class="store"/><text x="870" y="98" text-anchor="middle" class="label">Shard B</text><text x="870" y="116" text-anchor="middle" class="sub">hash 80–ff</text>
-            <path d="M822 190 V236 A48 12 0 0 0 918 236 V190" class="store"/><ellipse cx="870" cy="190" rx="48" ry="12" class="store"/><text x="870" y="231" text-anchor="middle" class="label">Replica B</text>
-            <path d="M870 132 L870 167" class="wire async"/><polygon points="870,177 865,167 875,167" class="head async"/>
-            <path d="M640 112 L640 38 Q640 30 648 30 L866.5 30 Q870 30 870 33.5 L870 37" class="wire"/><polygon points="870,47 865,37 875,37" class="head"/>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">一个 user_id 只映射到一个分片</span><span class="lang-en">One user_id maps to one shard</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 490 760" class="board" style="--drawing-width:490" role="img" aria-labelledby="d2t d2d">
+            <title id="d2t">一个 user_id 只映射到一个分片 / One user_id maps to one shard</title>
+            <desc id="d2d">两片代表路由方式，不是容量下界：按 hash(user_id) 选 A 或 B，每片有自己的主库和异步副本；缓存、会话和通知路径不变。 The two ranges illustrate routing, not sufficient capacity. hash(user_id) selects A or B, each with a primary and its own async replica; ingress, cache, sessions and workers are unchanged.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/d2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/d2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">原主库成为分片 A，另外增加分片 B，每片各有自己的副本。应用根据 hash(user_id) 选择分片，同一个用户的数据归到同一片。前面的容量估算至少需要 8 片，图中用两片说明路由即可。</span><span class="lang-en">The old primary stays as shard A; shard B is added, each with its own replica. The app picks a shard by hash(user_id), so one user lands on exactly one shard. Say eight shards aloud; two on the board are enough to show routing.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3t d3d">
-          <title id="d3t">Home read hits one shard; fan-out stays on the worker</title>
-          <desc id="d3d">A stale-ok GET /home for user 42 checks cache and sends a miss only to shard A. A read-your-writes GET bypasses cache and requires min_pos at the current shard authority. The route to shard B is dimmed because this request does not use it. The worker writes timeline rows for followers who live on shard B asynchronously, off the request path.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · GET /home</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="150" width="130" height="100" rx="12" class="box ok"/><text x="355" y="197" text-anchor="middle" class="label">App ×N</text><text x="355" y="216" text-anchor="middle" class="sub">stateless</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M682 60 V116 A48 12 0 0 0 778 116 V60" class="store"/><ellipse cx="730" cy="60" rx="48" ry="12" class="store"/><text x="730" y="98" text-anchor="middle" class="label">Shard A</text><text x="730" y="116" text-anchor="middle" class="sub">hash 00–7f</text>
-          <path d="M822 60 V116 A48 12 0 0 0 918 116 V60" class="store"/><ellipse cx="870" cy="60" rx="48" ry="12" class="store"/><text x="870" y="98" text-anchor="middle" class="label">Shard B</text><text x="870" y="116" text-anchor="middle" class="sub">hash 80–ff</text>
-          <path d="M682 190 V236 A48 12 0 0 0 778 236 V190" class="store"/><ellipse cx="730" cy="190" rx="48" ry="12" class="store"/><text x="730" y="231" text-anchor="middle" class="label">Replica A</text>
-          <path d="M822 190 V236 A48 12 0 0 0 918 236 V190" class="store"/><ellipse cx="870" cy="190" rx="48" ry="12" class="store"/><text x="870" y="231" text-anchor="middle" class="label">Replica B</text>
-          <path d="M508 300 h94 a18 18 0 0 1 0 36 h-94 a18 18 0 0 1 0 -36" class="queue"/><path d="M592 309 v18" class="queue"/><path d="M584 309 v18" class="queue"/><path d="M576 309 v18" class="queue"/><text x="539" y="324" text-anchor="middle" class="label">Queue</text>
-          <rect x="682" y="293" width="120" height="50" rx="12" class="box alt"/><text x="742" y="315" text-anchor="middle" class="label">Worker</text><text x="742" y="334" text-anchor="middle" class="sub">fan-out</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M228 190 L280 190" class="wire"/><polygon points="290,190 280,195 280,185" class="head"/>
-          <path d="M290 210 L239 210" class="wire reply"/><polygon points="229,210 239,205 239,215" class="head reply"/>
-          <path d="M320 150 L320 72 Q320 64 328 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="405" y="57" text-anchor="middle" class="tiny">weak · DEL</text>
-          <path d="M490 80 L344 80 Q336 80 336 88 L336 140" class="wire reply"/><polygon points="336,150 331,140 341,140" class="head reply"/><text x="413" y="96" text-anchor="middle" class="tiny">hit</text>
-          <path d="M390 150 L390 120 Q390 112 398 112 L640 112" class="wire"/><text x="548" y="106" text-anchor="middle" class="tiny">user 42 → A only</text>
-          <path d="M640 112 L672 112" class="wire"/><polygon points="682,112 672,117 672,107" class="head"/>
-          <path d="M640 112 L640 38 Q640 30 648 30 L866.5 30 Q870 30 870 33.5 L870 37" class="wire muted"/><polygon points="870,47 865,37 875,37" class="head muted"/>
-          <path d="M420 204 L484 204" class="wire"/><polygon points="494,204 484,209 484,199" class="head"/><text x="457" y="197" text-anchor="middle" class="tiny">sid</text>
-          <path d="M730 132 L730 167" class="wire async"/><polygon points="730,177 725,167 735,167" class="head async"/>
-          <path d="M870 132 L870 167" class="wire async"/><polygon points="870,177 865,167 875,167" class="head async"/>
-          <path d="M778 106 L792 106 Q800 106 800 114 L800 268 Q800 276 792 276 L561.5 276 Q555 276 555 282.5 L555 289" class="wire async"/><polygon points="555,299 550,289 560,289" class="head async"/><text x="690" y="270" text-anchor="middle" class="tiny">outbox relay</text>
-          <path d="M620 318 L672 318" class="wire async"/><polygon points="682,318 672,323 672,313" class="head async"/><text x="651" y="311" text-anchor="middle" class="tiny">work</text>
-          <g class="is-new">
-            <path d="M802 318 L926 318 Q934 318 934 310 L934 99 Q934 96 931 96 L928 96" class="wire async"/><polygon points="918,96 928,91 928,101" class="head async"/><text x="868" y="311" text-anchor="middle" class="tiny">fan-out rows</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">用户 42 的首页只读取分片 A，因此通往分片 B 的读取连线变淡。如果关注者位于分片 B，就由 worker 沿虚线把 Feed 条目写过去；这项跨片工作不放进 GET /home 的同步路径。</span><span class="lang-en">User 42’s home read hits only shard A; the route to shard B is dimmed. When a follower lives on shard B, the worker writes there along the dashed line. Cross-shard writes stay out of GET /home.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">同一请求只读 A，跨片写从队列发起</span><span class="lang-en">Read A in the request; write B from the worker</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1298 728" class="board" style="--drawing-width:1298" role="img" aria-labelledby="d3t d3d">
+            <title id="d3t">同一请求只读 A，跨片写从队列发起 / Read A in the request; write B from the worker</title>
+            <desc id="d3d">用户 42 的弱读查缓存，未命中只去 A；读己之写带 min_pos 绕过缓存访问 A 的权威节点。B 上关注者的 Feed 由 worker 异步写，与本次 GET 无关。 For user 42, a stale-tolerant miss reads only A; read-your-writes bypasses cache and verifies min_pos at A’s primary. A separate worker writes follower feeds on B off the GET path.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/d3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/d3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">用户 42 的首页只读分片 A。允许旧值时，缓存未命中才读 A 的副本；读己之写绕过缓存，向 A 的主库核验 min_pos。如果关注者位于分片 B，worker 沿虚线写入 Feed 条目，不阻塞 GET /home。</span><span class="lang-en">User 42 reads only shard A: a stale-tolerant miss can use A’s replica; read-your-writes bypasses cache and verifies min_pos at A’s primary. The dashed worker path writes follower feeds on B without blocking GET /home.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4t d4d">
-          <title id="d4t">Complete sharded picture</title>
-          <desc id="d4d">The complete picture: client, load balancer, stateless apps, cache, shared session, shard A and shard B each with a replica, outbox relay, queue, and worker. Home reads hit one shard, fan-out is asynchronous, and each shard’s primary takes only its own users’ writes. The 200 returns through the load balancer.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">ONE REGION · 8 shards spoken, 2 drawn</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="150" width="130" height="100" rx="12" class="box ok"/><text x="355" y="197" text-anchor="middle" class="label">App ×N</text><text x="355" y="216" text-anchor="middle" class="sub">stateless</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M682 60 V116 A48 12 0 0 0 778 116 V60" class="store"/><ellipse cx="730" cy="60" rx="48" ry="12" class="store"/><text x="730" y="98" text-anchor="middle" class="label">Shard A</text><text x="730" y="116" text-anchor="middle" class="sub">hash 00–7f</text>
-          <path d="M822 60 V116 A48 12 0 0 0 918 116 V60" class="store"/><ellipse cx="870" cy="60" rx="48" ry="12" class="store"/><text x="870" y="98" text-anchor="middle" class="label">Shard B</text><text x="870" y="116" text-anchor="middle" class="sub">hash 80–ff</text>
-          <path d="M682 190 V236 A48 12 0 0 0 778 236 V190" class="store"/><ellipse cx="730" cy="190" rx="48" ry="12" class="store"/><text x="730" y="231" text-anchor="middle" class="label">Replica A</text>
-          <path d="M822 190 V236 A48 12 0 0 0 918 236 V190" class="store"/><ellipse cx="870" cy="190" rx="48" ry="12" class="store"/><text x="870" y="231" text-anchor="middle" class="label">Replica B</text>
-          <path d="M508 300 h94 a18 18 0 0 1 0 36 h-94 a18 18 0 0 1 0 -36" class="queue"/><path d="M592 309 v18" class="queue"/><path d="M584 309 v18" class="queue"/><path d="M576 309 v18" class="queue"/><text x="539" y="324" text-anchor="middle" class="label">Queue</text>
-          <rect x="682" y="293" width="120" height="50" rx="12" class="box alt"/><text x="742" y="315" text-anchor="middle" class="label">Worker</text><text x="742" y="334" text-anchor="middle" class="sub">fan-out</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M228 190 L280 190" class="wire"/><polygon points="290,190 280,195 280,185" class="head"/>
-          <path d="M290 210 L239 210" class="wire reply"/><polygon points="229,210 239,205 239,215" class="head reply"/>
-          <path d="M320 150 L320 72 Q320 64 328 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="405" y="57" text-anchor="middle" class="tiny">weak · DEL</text>
-          <path d="M490 80 L344 80 Q336 80 336 88 L336 140" class="wire reply"/><polygon points="336,150 331,140 341,140" class="head reply"/><text x="413" y="96" text-anchor="middle" class="tiny">hit</text>
-          <path d="M390 150 L390 120 Q390 112 398 112 L640 112" class="wire"/><text x="548" y="106" text-anchor="middle" class="tiny">route by user_id</text>
-          <path d="M640 112 L672 112" class="wire"/><polygon points="682,112 672,117 672,107" class="head"/>
-          <path d="M640 112 L640 38 Q640 30 648 30 L866.5 30 Q870 30 870 33.5 L870 37" class="wire"/><polygon points="870,47 865,37 875,37" class="head"/>
-          <path d="M420 204 L484 204" class="wire"/><polygon points="494,204 484,209 484,199" class="head"/><text x="457" y="197" text-anchor="middle" class="tiny">sid</text>
-          <path d="M730 132 L730 167" class="wire async"/><polygon points="730,177 725,167 735,167" class="head async"/>
-          <path d="M870 132 L870 167" class="wire async"/><polygon points="870,177 865,167 875,167" class="head async"/>
-          <path d="M778 106 L792 106 Q800 106 800 114 L800 268 Q800 276 792 276 L561.5 276 Q555 276 555 282.5 L555 289" class="wire async"/><polygon points="555,299 550,289 560,289" class="head async"/><text x="690" y="270" text-anchor="middle" class="tiny">outbox relay</text>
-          <path d="M620 318 L672 318" class="wire async"/><polygon points="682,318 672,323 672,313" class="head async"/><text x="651" y="311" text-anchor="middle" class="tiny">work</text>
-          <path d="M802 318 L926 318 Q934 318 934 310 L934 99 Q934 96 931 96 L928 96" class="wire async"/><polygon points="918,96 928,91 928,101" class="head async"/><text x="868" y="311" text-anchor="middle" class="tiny">fan-out rows</text>
-          <g class="is-new">
-            <text x="136" y="366" class="tiny">8 × 800 = 6,400 ≥ 5,787 · idealized foreground-write lower bound</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">容量按八片估，路由用两片演示</span><span class="lang-en">Size for eight; show routing with two</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1918 920" class="board" style="--drawing-width:1918" role="img" aria-labelledby="d4t d4d">
+            <title id="d4t">容量按八片估，路由用两片演示 / Size for eight; show routing with two</title>
+            <desc id="d4d">各行复用同一组组件：会话与缓存、按用户路由的主副本、异步扇出。理想均匀下 8×800=6,400/s 大于 5,787/s；后台写和热点另计。 The rows share components: ingress and state, shard routing, then outbox fan-out. Eight shards at 800 transactions/s give 6,400/s before skew and fan-out; the two drawn are illustrative.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/d4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/d4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">分片后的完整方案仍保留缓存、会话、队列和 worker，两片各有主库及副本。8×800=6,400 个事务/秒，可以覆盖理想均匀的前台写入；向关注者扇出的写入和热点仍要另算。基础场景每秒只有 116 次写，不需要直接走到这一阶段。</span><span class="lang-en">The complete sharded picture: two shards, each with a primary and a replica, plus cache, session, queue, and worker. 8 × 800 = 6,400 covers idealized uniform foreground writes; fan-out writes and skew need separate budgets. The base case of 116 writes never reaches this picture.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>算出 8 片，<strong>还不能作为最终容量结论</strong>。如果每篇帖子另外产生 20 笔独立的 Feed 写事务，而且每笔成本恰好等同于预算中的一个事务，才可以粗算出 5,787×21≈121,527 个事务/秒，分片数下界就变为 152 片；如果改用批量写入，这个算式也会改变。还要测量平均和尾部关注者数量、写入放大、热点、后台读取、复制成本和故障余量。异步处理只是把工作移到稍后执行，并没有消除这些工作。</p></div><div class="lang-en"><p>Eight shards are <strong>not a final capacity result</strong>. If each post adds 20 separate feed-write transactions and each costs exactly one budget transaction, work becomes approximately 5,787×21=121,527 transactions/s, a lower bound of 152 shards. Batching changes that equation. Measure average/tail followers, amplification, hot keys, background reads, replication, and failure headroom. Asynchrony moves work in time; it does not remove it.</p></div></div>
@@ -670,201 +365,66 @@ worker(event):
 </section>
 
 <section><h2><span class="lang-zh">发生故障后，仍要守住三项约定</span><span class="lang-en">Keep three contracts during failure</span></h2>
-<figure class="deck">
+<div class="bilingual"><div class="lang-zh"><p>先看正常拓扑，再看故障与放行条件。红色虚线是失败分支或受限的回源；时序图中的铜色虚线仍是返回。</p></div><div class="lang-en"><p>Start with the healthy topology, then follow each failure and its guard. Red dashes mark a failed condition or bounded reload; copper dashed timeline arrows are replies.</p></div></div>
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="e1t e1d">
-          <title id="e1t">Steady state before any failure</title>
-          <desc id="e1d">The sharded system in steady state. Requests pass the load balancer to a stateless app, which uses the session store, the cache, and one shard. Replicas apply logs asynchronously, the relay feeds the queue, and the worker drains it. Nothing has failed.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">STEADY STATE · one region</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="150" width="130" height="100" rx="12" class="box ok"/><text x="355" y="197" text-anchor="middle" class="label">App ×N</text><text x="355" y="216" text-anchor="middle" class="sub">stateless</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M682 60 V116 A48 12 0 0 0 778 116 V60" class="store"/><ellipse cx="730" cy="60" rx="48" ry="12" class="store"/><text x="730" y="98" text-anchor="middle" class="label">Shard A</text><text x="730" y="116" text-anchor="middle" class="sub">hash 00–7f</text>
-          <path d="M822 60 V116 A48 12 0 0 0 918 116 V60" class="store"/><ellipse cx="870" cy="60" rx="48" ry="12" class="store"/><text x="870" y="98" text-anchor="middle" class="label">Shard B</text><text x="870" y="116" text-anchor="middle" class="sub">hash 80–ff</text>
-          <path d="M682 190 V236 A48 12 0 0 0 778 236 V190" class="store"/><ellipse cx="730" cy="190" rx="48" ry="12" class="store"/><text x="730" y="231" text-anchor="middle" class="label">Replica A</text>
-          <path d="M822 190 V236 A48 12 0 0 0 918 236 V190" class="store"/><ellipse cx="870" cy="190" rx="48" ry="12" class="store"/><text x="870" y="231" text-anchor="middle" class="label">Replica B</text>
-          <path d="M508 300 h94 a18 18 0 0 1 0 36 h-94 a18 18 0 0 1 0 -36" class="queue"/><path d="M592 309 v18" class="queue"/><path d="M584 309 v18" class="queue"/><path d="M576 309 v18" class="queue"/><text x="539" y="324" text-anchor="middle" class="label">Queue</text>
-          <rect x="682" y="293" width="120" height="50" rx="12" class="box alt"/><text x="742" y="315" text-anchor="middle" class="label">Worker</text><text x="742" y="334" text-anchor="middle" class="sub">fan-out</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M228 190 L280 190" class="wire"/><polygon points="290,190 280,195 280,185" class="head"/>
-          <path d="M290 210 L239 210" class="wire reply"/><polygon points="229,210 239,205 239,215" class="head reply"/>
-          <path d="M320 150 L320 72 Q320 64 328 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="405" y="57" text-anchor="middle" class="tiny">weak · DEL</text>
-          <path d="M490 80 L344 80 Q336 80 336 88 L336 140" class="wire reply"/><polygon points="336,150 331,140 341,140" class="head reply"/><text x="413" y="96" text-anchor="middle" class="tiny">hit</text>
-          <path d="M390 150 L390 120 Q390 112 398 112 L640 112" class="wire"/><text x="548" y="106" text-anchor="middle" class="tiny">route by user_id</text>
-          <path d="M640 112 L672 112" class="wire"/><polygon points="682,112 672,117 672,107" class="head"/>
-          <path d="M640 112 L640 38 Q640 30 648 30 L866.5 30 Q870 30 870 33.5 L870 37" class="wire"/><polygon points="870,47 865,37 875,37" class="head"/>
-          <path d="M420 204 L484 204" class="wire"/><polygon points="494,204 484,209 484,199" class="head"/><text x="457" y="197" text-anchor="middle" class="tiny">sid</text>
-          <path d="M730 132 L730 167" class="wire async"/><polygon points="730,177 725,167 735,167" class="head async"/>
-          <path d="M870 132 L870 167" class="wire async"/><polygon points="870,177 865,167 875,167" class="head async"/>
-          <path d="M778 106 L792 106 Q800 106 800 114 L800 268 Q800 276 792 276 L561.5 276 Q555 276 555 282.5 L555 289" class="wire async"/><polygon points="555,299 550,289 560,289" class="head async"/><text x="690" y="270" text-anchor="middle" class="tiny">outbox relay</text>
-          <path d="M620 318 L672 318" class="wire async"/><polygon points="682,318 672,323 672,313" class="head async"/><text x="651" y="311" text-anchor="middle" class="tiny">work</text>
-          <path d="M802 318 L926 318 Q934 318 934 310 L934 99 Q934 96 931 96 L928 96" class="wire async"/><polygon points="918,96 928,91 928,101" class="head async"/><text x="868" y="311" text-anchor="middle" class="tiny">fan-out rows</text>
-          <g class="is-new">
-            <text x="136" y="366" class="tiny">no failure · every budget holds</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">第一帧展示系统稳定运行时的完整方案。后面都在同一张架构图上标出故障红线和时钟，便于对照故障前后的请求路径。</span><span class="lang-en">The first failure frame is the steady state. Every later red line or clock is drawn on this finished architecture, not on a new card.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">先看三个正常路径</span><span class="lang-en">Establish the healthy paths first</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1918 920" class="board" style="--drawing-width:1918" role="img" aria-labelledby="e1t e1d">
+            <title id="e1t">先看三个正常路径 / Establish the healthy paths first</title>
+            <desc id="e1d">同一区域内，应用查共享会话和缓存、按用户选单片；每片异步复制，通知独立投递。下面分别放大失效环节。 Within one region the app uses shared state and one user shard. Each shard replicates asynchronously, and fan-out runs off the request path. Later frames isolate specific failures.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/e1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/e1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">三行是同一个单区域系统：先找入口和共享状态，再找用户归属的分片，最后看不阻塞请求的扇出。后四帧放大主库超时、副本落后、热键过期以及它们各自的安全约束。</span><span class="lang-en">Read the rows as one healthy regional system: ingress and shared state, the shard selected for a user, then off-path fan-out. The next frames isolate primary timeout, replica lag and hot-key expiry, then bring their safeguards together.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="e2t e2d">
-          <title id="e2t">Shard A failover requires fencing and an eligible log prefix</title>
-          <desc id="e2d">Shard A times out. Writes pause until the old primary loses resource-level write authority, including old connections, and the candidate durable log prefix is checked and applied. Only then may traffic use promoted replica A. Without fencing or required-prefix proof writes remain paused. Async RPO may lose an unreplicated suffix, but never authorizes two writers. Shard B continues. Read-your-writes bypass unproven cache hits and must satisfy min_pos.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">PRIMARY TIMEOUT · shard A</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="150" width="130" height="100" rx="12" class="box ok"/><text x="355" y="197" text-anchor="middle" class="label">App ×N</text><text x="355" y="216" text-anchor="middle" class="sub">stateless</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M682 60 V116 A48 12 0 0 0 778 116 V60" class="store bad"/><ellipse cx="730" cy="60" rx="48" ry="12" class="store bad"/><text x="730" y="98" text-anchor="middle" class="label">Shard A</text><text x="730" y="116" text-anchor="middle" class="sub">fenced old</text>
-          <path d="M822 60 V116 A48 12 0 0 0 918 116 V60" class="store"/><ellipse cx="870" cy="60" rx="48" ry="12" class="store"/><text x="870" y="98" text-anchor="middle" class="label">Shard B</text><text x="870" y="116" text-anchor="middle" class="sub">still serves</text>
-          <path d="M682 190 V236 A48 12 0 0 0 778 236 V190" class="store"/><ellipse cx="730" cy="190" rx="48" ry="12" class="store"/><text x="730" y="223" text-anchor="middle" class="label">Replica A</text><text x="730" y="241" text-anchor="middle" class="sub">promoted</text>
-          <path d="M822 190 V236 A48 12 0 0 0 918 236 V190" class="store"/><ellipse cx="870" cy="190" rx="48" ry="12" class="store"/><text x="870" y="231" text-anchor="middle" class="label">Replica B</text>
-          <path d="M508 300 h94 a18 18 0 0 1 0 36 h-94 a18 18 0 0 1 0 -36" class="queue"/><path d="M592 309 v18" class="queue"/><path d="M584 309 v18" class="queue"/><path d="M576 309 v18" class="queue"/><text x="539" y="324" text-anchor="middle" class="label">Queue</text>
-          <rect x="682" y="293" width="120" height="50" rx="12" class="box alt"/><text x="742" y="315" text-anchor="middle" class="label">Worker</text><text x="742" y="334" text-anchor="middle" class="sub">fan-out</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M228 190 L280 190" class="wire"/><polygon points="290,190 280,195 280,185" class="head"/>
-          <path d="M290 210 L239 210" class="wire reply"/><polygon points="229,210 239,205 239,215" class="head reply"/>
-          <path d="M320 150 L320 72 Q320 64 328 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="405" y="57" text-anchor="middle" class="tiny">weak · DEL</text>
-          <path d="M490 80 L344 80 Q336 80 336 88 L336 140" class="wire reply"/><polygon points="336,150 331,140 341,140" class="head reply"/><text x="413" y="96" text-anchor="middle" class="tiny">hit</text>
-          <path d="M390 150 L390 120 Q390 112 398 112 L640 112" class="wire"/><text x="548" y="106" text-anchor="middle" class="tiny">route by user_id</text>
-          <path d="M640 112 L672 112" class="wire fail"/><polygon points="682,112 672,117 672,107" class="head fail"/>
-          <path d="M640 112 L640 38 Q640 30 648 30 L866.5 30 Q870 30 870 33.5 L870 37" class="wire"/><polygon points="870,47 865,37 875,37" class="head"/>
-          <path d="M420 204 L484 204" class="wire"/><polygon points="494,204 484,209 484,199" class="head"/><text x="457" y="197" text-anchor="middle" class="tiny">sid</text>
-          <path d="M730 132 L730 167" class="wire async muted"/><polygon points="730,177 725,167 735,167" class="head async muted"/>
-          <path d="M870 132 L870 167" class="wire async"/><polygon points="870,177 865,167 875,167" class="head async"/>
-          <path d="M778 106 L792 106 Q800 106 800 114 L800 268 Q800 276 792 276 L561.5 276 Q555 276 555 282.5 L555 289" class="wire async muted"/><polygon points="555,299 550,289 560,289" class="head async muted"/><text x="690" y="270" text-anchor="middle" class="tiny">outbox relay</text>
-          <path d="M620 318 L672 318" class="wire async"/><polygon points="682,318 672,323 672,313" class="head async"/><text x="651" y="311" text-anchor="middle" class="tiny">work</text>
-          <path d="M802 318 L926 318 Q934 318 934 310 L934 99 Q934 96 931 96 L928 96" class="wire async"/><polygon points="918,96 928,91 928,101" class="head async"/><text x="868" y="311" text-anchor="middle" class="tiny">fan-out rows</text>
-          <g class="is-new">
-            <path d="M640 112 L640 206 Q640 214 648 214 L672 214" class="wire fail"/><polygon points="682,214 672,219 672,209" class="head fail"/><text x="634" y="158" text-anchor="end" class="tiny">fence → prefix check → promote</text>
-          <text x="136" y="366" class="tiny">no fence proof → writes pause; RPO never permits two writers</text><path d="M682 236 L664 236 Q656 236 656 244 L656 250 Q656 258 648 258 L405 258 Q404 258 404 259 L404 260" class="wire reply"/><polygon points="404,250 409,260 399,260" class="head reply"/></g>
-        </svg>
-        <figcaption><span class="lang-zh">超时不能证明旧主已经停止工作。要先暂停写入，可靠地隔离旧主，并核验候选节点的持久日志前缀，之后才能把副本 A 提升为新主并发布路由。图中展示的是这些前提已经满足后的路径；缺少证明时就继续停写，分片 B 仍独立服务。异步复制尚未传过去的日志尾部，仍可能丢失。</span><span class="lang-en">Timeout does not prove death. Pause writes, reliably fence the old primary, verify the durable prefix, then promote A and publish routing. The path depicts satisfied preconditions; without proof keep writes paused. B continues, and async may still lose its unreplicated suffix.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">主库超时，何时才能恢复写入？</span><span class="lang-en">After timeout, when can writes resume?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 521 789" class="board" style="--drawing-width:521" role="img" aria-labelledby="e2t e2d">
+            <title id="e2t">主库超时，何时才能恢复写入？ / After timeout, when can writes resume?</title>
+            <desc id="e2d">分片 A 先停写；须在资源层隔离旧主及旧连接，再核验并应用候选节点的持久日志前缀。两项均有证据才提升并发布路由，否则保持停写。B 独立服务。 A pauses writes. Fence the old primary, including old connections, then verify and apply the candidate’s required durable log prefix. Promote and route only with both proofs; otherwise keep writes paused. B continues independently.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/e2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/e2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">超时后先暂停 A 的写入。即使旧连接仍然存在，也必须在资源层挡住旧主；再核验并应用候选节点所需的持久前缀。只有两项都有证据才提升新主并发布路由；否则留在停写状态。分片 B 仍独立服务。异步复制可能丢失尚未复制的日志尾部。</span><span class="lang-en">Pause A on timeout. Fence the old writer at the resource, including existing connections, then verify and apply the candidate’s required durable prefix. Only then promote and publish the route; missing either proof keeps writes paused. B continues independently. An unreplicated async suffix may still be lost.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="e3t e3d">
-          <title id="e3t">Replica lag while the primary is healthy</title>
-          <desc id="e3d">Shard A’s primary is healthy and has acknowledged post 9. The async log has not caught up, marked lag Δ. A stale-ok GET from the app reads replica A and receives rows without post 9, and the app returns 200 with the old timeline through the load balancer.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">REPLICA LAG · primary healthy</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="150" width="130" height="100" rx="12" class="box ok"/><text x="355" y="197" text-anchor="middle" class="label">App ×N</text><text x="355" y="216" text-anchor="middle" class="sub">stateless</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M682 60 V116 A48 12 0 0 0 778 116 V60" class="store"/><ellipse cx="730" cy="60" rx="48" ry="12" class="store"/><text x="730" y="98" text-anchor="middle" class="label">Shard A</text><text x="730" y="116" text-anchor="middle" class="sub">post 9 ✓</text>
-          <path d="M822 60 V116 A48 12 0 0 0 918 116 V60" class="store"/><ellipse cx="870" cy="60" rx="48" ry="12" class="store"/><text x="870" y="98" text-anchor="middle" class="label">Shard B</text><text x="870" y="116" text-anchor="middle" class="sub">hash 80–ff</text>
-          <path d="M682 190 V236 A48 12 0 0 0 778 236 V190" class="store"/><ellipse cx="730" cy="190" rx="48" ry="12" class="store"/><text x="730" y="223" text-anchor="middle" class="label">Replica A</text><text x="730" y="241" text-anchor="middle" class="sub">no post 9</text>
-          <path d="M822 190 V236 A48 12 0 0 0 918 236 V190" class="store"/><ellipse cx="870" cy="190" rx="48" ry="12" class="store"/><text x="870" y="231" text-anchor="middle" class="label">Replica B</text>
-          <path d="M508 300 h94 a18 18 0 0 1 0 36 h-94 a18 18 0 0 1 0 -36" class="queue"/><path d="M592 309 v18" class="queue"/><path d="M584 309 v18" class="queue"/><path d="M576 309 v18" class="queue"/><text x="539" y="324" text-anchor="middle" class="label">Queue</text>
-          <rect x="682" y="293" width="120" height="50" rx="12" class="box alt"/><text x="742" y="315" text-anchor="middle" class="label">Worker</text><text x="742" y="334" text-anchor="middle" class="sub">fan-out</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M228 190 L280 190" class="wire"/><polygon points="290,190 280,195 280,185" class="head"/>
-          <path d="M290 210 L239 210" class="wire reply"/><polygon points="229,210 239,205 239,215" class="head reply"/>
-          <path d="M320 150 L320 72 Q320 64 328 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="405" y="57" text-anchor="middle" class="tiny">weak · DEL</text>
-          <path d="M490 80 L344 80 Q336 80 336 88 L336 140" class="wire reply muted"/><polygon points="336,150 331,140 341,140" class="head reply muted"/>
-          <path d="M390 150 L390 120 Q390 112 398 112 L640 112" class="wire"/><text x="548" y="106" text-anchor="middle" class="tiny">route by user_id</text>
-          <path d="M640 112 L672 112" class="wire"/><polygon points="682,112 672,117 672,107" class="head"/>
-          <path d="M640 112 L640 38 Q640 30 648 30 L866.5 30 Q870 30 870 33.5 L870 37" class="wire muted"/><polygon points="870,47 865,37 875,37" class="head muted"/>
-          <path d="M420 204 L484 204" class="wire"/><polygon points="494,204 484,209 484,199" class="head"/><text x="457" y="197" text-anchor="middle" class="tiny">sid</text>
-          <path d="M730 132 L730 167" class="wire async"/><polygon points="730,177 725,167 735,167" class="head async"/>
-          <path d="M870 132 L870 167" class="wire async"/><polygon points="870,177 865,167 875,167" class="head async"/>
-          <path d="M778 106 L792 106 Q800 106 800 114 L800 268 Q800 276 792 276 L561.5 276 Q555 276 555 282.5 L555 289" class="wire async"/><polygon points="555,299 550,289 560,289" class="head async"/><text x="690" y="270" text-anchor="middle" class="tiny">outbox relay</text>
-          <path d="M620 318 L672 318" class="wire async"/><polygon points="682,318 672,323 672,313" class="head async"/><text x="651" y="311" text-anchor="middle" class="tiny">work</text>
-          <path d="M802 318 L926 318 Q934 318 934 310 L934 99 Q934 96 931 96 L928 96" class="wire async"/><polygon points="918,96 928,91 928,101" class="head async"/><text x="868" y="311" text-anchor="middle" class="tiny">fan-out rows</text>
-          <g class="is-new">
-            <text x="740" y="160" text-anchor="start" class="clock">lag Δ</text>
-            <path d="M640 112 L640 206 Q640 214 648 214 L672 214" class="wire"/><polygon points="682,214 672,219 672,209" class="head"/><text x="634" y="158" text-anchor="end" class="tiny">stale-ok GET</text>
-            <path d="M682 230 L636 230 Q628 230 628 238 L628 258 Q628 266 620 266 L358.5 266 Q356 266 356 263.5 L356 261" class="wire reply"/><polygon points="356,251 361,261 351,261" class="head reply"/>
-            <text x="492" y="260" text-anchor="middle" class="tiny">old rows</text>
-            <text x="136" y="366" class="tiny">200 with a stale body · error rate stays 0%</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">200 也可能带回旧内容</span><span class="lang-en">200 OK can carry stale content</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 846 823" class="board" style="--drawing-width:846" role="img" aria-labelledby="e3t e3d">
+            <title id="e3t">200 也可能带回旧内容 / 200 OK can carry stale content</title>
+            <desc id="e3d">分片 A 主库已确认 post 9，但副本 A 尚未应用。允许旧值的 GET 读取副本，得到没有 post 9 的 200；这次读取的 HTTP 错误率仍是 0%。 Primary A has acknowledged post 9 while replica A is behind by Δ. A stale-tolerant GET returns 200 with a timeline missing post 9; HTTP errors remain at 0%.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/e3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/e3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">主库健康，也可能读到旧数据：post 9 已经确认提交，但副本的日志应用还落后 Δ。允许旧数据的 GET 访问副本 A，旧行数据回到应用，用户收到的 200 仍带着旧时间线。只看错误率，发现不了这种情况。</span><span class="lang-en">The primary can be healthy and the read still old. Post 9 is acknowledged, the log is Δ behind, a stale-ok GET reads replica A, old rows return to the app, and the 200 carries the old timeline. An error-rate dashboard does not see it.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="e4t e4d">
-          <title id="e4t">A hot key expires; one lease reloads under a cap</title>
-          <desc id="e4d">The shared hot key post:9 expires in the cache while about 440 requests per second want it. The cache hands out one lease and tells the other requests to wait and retry. Only the lease holder reloads from shard A, along a red dashed path, and total origin reads stay capped at 400 per second.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">CACHE STAMPEDE · hot key</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="150" width="130" height="100" rx="12" class="box ok"/><text x="355" y="197" text-anchor="middle" class="label">App ×N</text><text x="355" y="216" text-anchor="middle" class="sub">stateless</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache bad"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache bad"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">post:9 expired</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M682 60 V116 A48 12 0 0 0 778 116 V60" class="store"/><ellipse cx="730" cy="60" rx="48" ry="12" class="store"/><text x="730" y="98" text-anchor="middle" class="label">Shard A</text><text x="730" y="116" text-anchor="middle" class="sub">hash 00–7f</text>
-          <path d="M822 60 V116 A48 12 0 0 0 918 116 V60" class="store"/><ellipse cx="870" cy="60" rx="48" ry="12" class="store"/><text x="870" y="98" text-anchor="middle" class="label">Shard B</text><text x="870" y="116" text-anchor="middle" class="sub">hash 80–ff</text>
-          <path d="M682 190 V236 A48 12 0 0 0 778 236 V190" class="store"/><ellipse cx="730" cy="190" rx="48" ry="12" class="store"/><text x="730" y="231" text-anchor="middle" class="label">Replica A</text>
-          <path d="M822 190 V236 A48 12 0 0 0 918 236 V190" class="store"/><ellipse cx="870" cy="190" rx="48" ry="12" class="store"/><text x="870" y="231" text-anchor="middle" class="label">Replica B</text>
-          <path d="M508 300 h94 a18 18 0 0 1 0 36 h-94 a18 18 0 0 1 0 -36" class="queue"/><path d="M592 309 v18" class="queue"/><path d="M584 309 v18" class="queue"/><path d="M576 309 v18" class="queue"/><text x="539" y="324" text-anchor="middle" class="label">Queue</text>
-          <rect x="682" y="293" width="120" height="50" rx="12" class="box alt"/><text x="742" y="315" text-anchor="middle" class="label">Worker</text><text x="742" y="334" text-anchor="middle" class="sub">fan-out</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M228 190 L280 190" class="wire"/><polygon points="290,190 280,195 280,185" class="head"/>
-          <path d="M290 210 L239 210" class="wire reply"/><polygon points="229,210 239,205 239,215" class="head reply"/>
-          <path d="M320 150 L320 72 Q320 64 328 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="405" y="57" text-anchor="middle" class="tiny">440/s miss</text>
-          <path d="M490 80 L344 80 Q336 80 336 88 L336 140" class="wire reply"/><polygon points="336,150 331,140 341,140" class="head reply"/><text x="413" y="96" text-anchor="middle" class="tiny">1 lease · rest wait</text>
-          <path d="M390 150 L390 120 Q390 112 398 112 L640 112" class="wire fail"/><text x="548" y="106" text-anchor="middle" class="tiny">1 reload · origin ≤ 400/s</text>
-          <path d="M640 112 L672 112" class="wire fail"/><polygon points="682,112 672,117 672,107" class="head fail"/>
-          <path d="M640 112 L640 38 Q640 30 648 30 L866.5 30 Q870 30 870 33.5 L870 37" class="wire muted"/><polygon points="870,47 865,37 875,37" class="head muted"/>
-          <path d="M420 204 L484 204" class="wire"/><polygon points="494,204 484,209 484,199" class="head"/><text x="457" y="197" text-anchor="middle" class="tiny">sid</text>
-          <path d="M730 132 L730 167" class="wire async"/><polygon points="730,177 725,167 735,167" class="head async"/>
-          <path d="M870 132 L870 167" class="wire async"/><polygon points="870,177 865,167 875,167" class="head async"/>
-          <path d="M778 106 L792 106 Q800 106 800 114 L800 268 Q800 276 792 276 L561.5 276 Q555 276 555 282.5 L555 289" class="wire async"/><polygon points="555,299 550,289 560,289" class="head async"/><text x="690" y="270" text-anchor="middle" class="tiny">outbox relay</text>
-          <path d="M620 318 L672 318" class="wire async"/><polygon points="682,318 672,323 672,313" class="head async"/><text x="651" y="311" text-anchor="middle" class="tiny">work</text>
-          <path d="M802 318 L926 318 Q934 318 934 310 L934 99 Q934 96 931 96 L928 96" class="wire async"/><polygon points="918,96 928,91 928,101" class="head async"/><text x="868" y="311" text-anchor="middle" class="tiny">fan-out rows</text>
-          <g class="is-new">
-            <text x="136" y="366" class="tiny">not “cache down, query the DB”: 2,199 ÷ 400 = 5.5×</text>
-          </g>
-        </svg>
-        <figcaption><span class="lang-zh">共享热键 post:9 过期后，每秒约 440 次读取会遇到缓存未命中。缓存只授予一个租约，其余请求等待后重试，由租约持有者沿红色虚线回源加载。所有回源仍共享每秒 400 次的上限，不能把每秒 2,199 次读取都直接送到分片 A。</span><span class="lang-en">The shared hot key post:9 expires with about 440 requests per second behind it. The cache issues one lease and tells the rest to wait and retry. Only the lease holder reloads along the red dashed path, and origin stays capped at 400/s, not 2,199 poured onto shard A.</span></figcaption>
+        <p class="frame-title"><span class="lang-zh">每秒约 440 次热键读取，过期时谁回源？</span><span class="lang-en">440 hot-key reads/s: who reloads on expiry?</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 926 823" class="board" style="--drawing-width:926" role="img" aria-labelledby="e4t e4d">
+            <title id="e4t">每秒约 440 次热键读取，过期时谁回源？ / 440 hot-key reads/s: who reloads on expiry?</title>
+            <desc id="e4d">post:9 过期时，缓存让一个请求持有租约，其余等待重试。只有持有者回源并填充；所有键的回源共享每秒 400 次的上限。 When post:9 expires, one requester gets the lease; others wait and retry. Only the holder reloads and refills. All keys share the origin cap of 400 reads/s.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/e4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/e4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
+        <figcaption><span class="lang-zh">共享热键 post:9 平时承接每秒约 440 次读取；过期而尚未回填的窗口内，读请求可能同时未命中。缓存只授予一个租约，其余请求等待后重试，由租约持有者沿红色虚线回源加载。所有回源仍共享每秒 400 次的上限，不能把每秒 2,199 次读取都直接送到分片 A。</span><span class="lang-en">The shared hot key post:9 expires with about 440 requests per second behind it. The cache issues one lease and tells the rest to wait and retry. Only the lease holder reloads along the red dashed path, and origin stays capped at 400/s, not 2,199 poured onto shard A.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="e5t e5d">
-          <title id="e5t">Three failure contracts on the complete picture</title>
-          <desc id="e5d">Shard A times out. Writes pause until the old primary loses resource-level write authority, including old connections, and the candidate durable log prefix is checked and applied. Only then may traffic use promoted replica A. Without fencing or required-prefix proof writes remain paused. Async RPO may lose an unreplicated suffix, but never authorizes two writers. Shard B continues. Read-your-writes bypass unproven cache hits and must satisfy min_pos.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">FAILURE CONTRACTS · one region</text>
-          <circle cx="44" cy="176" r="12" class="box"/><path d="M24 222 Q44 190 64 222" class="wire"/><text x="44" y="244" text-anchor="middle" class="label">Client</text>
-          <rect x="134" y="170" width="96" height="60" rx="30" class="box alt"/><text x="182" y="197" text-anchor="middle" class="label">LB</text><text x="182" y="216" text-anchor="middle" class="sub">any app</text>
-          <rect x="290" y="150" width="130" height="100" rx="12" class="box ok"/><text x="355" y="197" text-anchor="middle" class="label">App ×N</text><text x="355" y="216" text-anchor="middle" class="sub">stateless</text>
-          <rect x="497" y="47" width="124" height="46" rx="8" class="cache"/><rect x="490" y="40" width="124" height="46" rx="8" class="cache"/><text x="552" y="60" text-anchor="middle" class="label">Cache</text><text x="552" y="79" text-anchor="middle" class="sub">feed:{user}</text>
-          <path d="M494 182 V224 A58 12 0 0 0 610 224 V182" class="store"/><ellipse cx="552" cy="182" rx="58" ry="12" class="store"/><text x="552" y="213" text-anchor="middle" class="label">Session</text><text x="552" y="231" text-anchor="middle" class="sub">shared</text>
-          <path d="M682 60 V116 A48 12 0 0 0 778 116 V60" class="store bad"/><ellipse cx="730" cy="60" rx="48" ry="12" class="store bad"/><text x="730" y="98" text-anchor="middle" class="label">Shard A</text><text x="730" y="116" text-anchor="middle" class="sub">fenced old</text>
-          <path d="M822 60 V116 A48 12 0 0 0 918 116 V60" class="store"/><ellipse cx="870" cy="60" rx="48" ry="12" class="store"/><text x="870" y="98" text-anchor="middle" class="label">Shard B</text><text x="870" y="116" text-anchor="middle" class="sub">hash 80–ff</text>
-          <path d="M682 190 V236 A48 12 0 0 0 778 236 V190" class="store"/><ellipse cx="730" cy="190" rx="48" ry="12" class="store"/><text x="730" y="223" text-anchor="middle" class="label">Replica A</text><text x="730" y="241" text-anchor="middle" class="sub">promoted</text>
-          <path d="M822 190 V236 A48 12 0 0 0 918 236 V190" class="store"/><ellipse cx="870" cy="190" rx="48" ry="12" class="store"/><text x="870" y="231" text-anchor="middle" class="label">Replica B</text>
-          <path d="M508 300 h94 a18 18 0 0 1 0 36 h-94 a18 18 0 0 1 0 -36" class="queue"/><path d="M592 309 v18" class="queue"/><path d="M584 309 v18" class="queue"/><path d="M576 309 v18" class="queue"/><text x="539" y="324" text-anchor="middle" class="label">Queue</text>
-          <rect x="682" y="293" width="120" height="50" rx="12" class="box alt"/><text x="742" y="315" text-anchor="middle" class="label">Worker</text><text x="742" y="334" text-anchor="middle" class="sub">fan-out</text>
-          <path d="M70 190 L126 190" class="wire"/><polygon points="136,190 126,195 126,185" class="head"/><text x="100" y="183" text-anchor="middle" class="tiny">GET</text>
-          <path d="M136 210 L80 210" class="wire reply"/><polygon points="70,210 80,205 80,215" class="head reply"/><text x="100" y="226" text-anchor="middle" class="tiny">200</text>
-          <path d="M228 190 L280 190" class="wire"/><polygon points="290,190 280,195 280,185" class="head"/>
-          <path d="M290 210 L239 210" class="wire reply"/><polygon points="229,210 239,205 239,215" class="head reply"/>
-          <path d="M320 150 L320 72 Q320 64 328 64 L480 64" class="wire"/><polygon points="490,64 480,69 480,59" class="head"/><text x="405" y="57" text-anchor="middle" class="tiny">weak · DEL</text>
-          <path d="M490 80 L344 80 Q336 80 336 88 L336 140" class="wire reply"/><polygon points="336,150 331,140 341,140" class="head reply"/><text x="413" y="96" text-anchor="middle" class="tiny">③ lease · cap 400/s</text>
-          <path d="M390 150 L390 120 Q390 112 398 112 L640 112" class="wire"/><text x="548" y="106" text-anchor="middle" class="tiny">route by user_id</text>
-          <path d="M640 112 L672 112" class="wire fail"/><polygon points="682,112 672,117 672,107" class="head fail"/>
-          <path d="M640 112 L640 38 Q640 30 648 30 L866.5 30 Q870 30 870 33.5 L870 37" class="wire"/><polygon points="870,47 865,37 875,37" class="head"/>
-          <path d="M420 204 L484 204" class="wire"/><polygon points="494,204 484,209 484,199" class="head"/><text x="457" y="197" text-anchor="middle" class="tiny">sid</text>
-          <path d="M730 132 L730 167" class="wire async muted"/><polygon points="730,177 725,167 735,167" class="head async muted"/>
-          <path d="M870 132 L870 167" class="wire async"/><polygon points="870,177 865,167 875,167" class="head async"/>
-          <path d="M778 106 L792 106 Q800 106 800 114 L800 268 Q800 276 792 276 L561.5 276 Q555 276 555 282.5 L555 289" class="wire async muted"/><polygon points="555,299 550,289 560,289" class="head async muted"/><text x="690" y="270" text-anchor="middle" class="tiny">outbox relay</text>
-          <path d="M620 318 L672 318" class="wire async"/><polygon points="682,318 672,323 672,313" class="head async"/><text x="651" y="311" text-anchor="middle" class="tiny">work</text>
-          <path d="M802 318 L926 318 Q934 318 934 310 L934 99 Q934 96 931 96 L928 96" class="wire async"/><polygon points="918,96 928,91 928,101" class="head async"/><text x="868" y="311" text-anchor="middle" class="tiny">fan-out rows</text>
-          <g class="is-new">
-            <path d="M640 112 L640 206 Q640 214 648 214 L672 214" class="wire fail"/><polygon points="682,214 672,219 672,209" class="head fail"/><text x="634" y="158" text-anchor="end" class="tiny">① fence → prefix → promote</text>
-            <text x="740" y="160" text-anchor="start" class="clock">② RPO</text>
-            <text x="136" y="366" class="tiny">no fence/prefix proof → pause writes; ryw requires min_pos</text>
-          <path d="M682 236 L664 236 Q656 236 656 244 L656 250 Q656 258 648 258 L405 258 Q404 258 404 259 L404 260" class="wire reply"/><polygon points="404,250 409,260 399,260" class="head reply"/></g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">三个故障约束，各自守住什么？</span><span class="lang-en">Three safeguards, three different promises</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 1322 820" class="board" style="--drawing-width:1322" role="img" aria-labelledby="e5t e5d">
+            <title id="e5t">三个故障约束，各自守住什么？ / Three safeguards, three different promises</title>
+            <desc id="e5d">A 的超时不直接触发提升：先隔离旧主并证明所需前缀；异步尾部可能丢失，读己之写须以 min_pos 绕过缓存核验；热键合并回源，所有键共用 400/s 上限。 Timeout alone cannot authorize promotion: fence the old writer and prove the required prefix. An async suffix may be lost; read-your-writes must bypass cache and satisfy min_pos. Lease-based reloads share a global 400/s cap.</desc>
+            <image class="paper" href="../assets/diagrams/ch02/e5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch02/e5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">把三项约定放回完整方案中看：① 只有旧主已隔离、候选节点的日志前缀合格，才能提升新主；② 异步复制可能丢失未复制的尾部，需要约定可接受的数据丢失量（RPO），读己之写仍要带 min_pos 绕过缓存；③ 租约合并同一热键的回源，所有回源合计不超过每秒 400 次。允许一定的数据丢失，也不能允许两个主库同时合法写入。</span><span class="lang-en">Three contracts: ① promote only after old-primary fencing and an eligible prefix; ② async RPO may lose an unreplicated suffix, while strong reads bypass cache with min_pos; ③ leases merge reloads under a shared 400/s origin cap. RPO never permits two writers.</span></figcaption>
       </div>
     </figure><table><thead><tr><th><span class="lang-zh">故障</span><span class="lang-en">Failure</span></th><th><span class="lang-zh">应当怎样处理</span><span class="lang-en">Allowed behavior</span></th><th><span class="lang-zh">不能由此得出的结论</span><span class="lang-en">Do not claim</span></th></tr></thead><tbody><tr><td><span class="lang-zh">缓存条目到期，或缓存完全不可用</span><span class="lang-en">Cache expiry or full outage</span></td><td><span class="lang-zh">缓存可用时，用租约合并热键回源；独立的共享准入组件限制总回源量，超额请求返回 503 或按明确约定降级</span><span class="lang-en">Lease coalescing for hot keys; independent aggregate admission; excess gets 503 or explicit degradation</span></td><td><span class="lang-zh">每台应用都可以回源 400 次/秒；缓存失败后可以不加限制地查询数据库</span><span class="lang-en">400/s per app; unbounded DB fallback</span></td></tr><tr><td><span class="lang-zh">副本延迟</span><span class="lang-en">Replica lag</span></td><td><span class="lang-zh">允许旧数据的读取可以返回旧值和 200；读己之写要绕过缓存，验证前缀和快照，不满足就失败，不降级为普通读</span><span class="lang-en">Stale-ok reads may return old 200s; RYW verifies prefix and snapshot without downgrade</span></td><td><span class="lang-zh">缓存 TTL 到期就说明副本已追平；min_pos 代表全局最新值</span><span class="lang-en">TTL proves catch-up; min_pos means globally latest</span></td></tr><tr><td><span class="lang-zh">主库超时</span><span class="lang-en">Primary timeout</span></td><td><span class="lang-zh">暂停写入，证明旧主已被隔离，再验证并提升候选节点；其他分片独立服务</span><span class="lang-en">Pause writes, prove fencing, validate and promote the candidate; independent shards continue</span></td><td><span class="lang-zh">修改 DNS 或路由就等于隔离旧主；写入超时就说明写入没有发生</span><span class="lang-en">DNS/routing is fencing; timeout means no write occurred</span></td></tr></tbody></table>

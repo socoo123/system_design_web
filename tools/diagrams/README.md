@@ -1,6 +1,6 @@
 # 静态 D2 图与章节检查工具
 
-对应 `PLAN.md` §§2.3、4–6、8。此入口只补需要的静态总览/流程图；已有 `.deck` 动画继续使用原播放器。部署只需仓库里的 HTML/SVG，不需要 D2、WASM、CDN 或浏览器编译。
+对应 `PLAN.md` §0、§§2.3、4–6、8。章节概览和逐步图均可引用预编译 SVG；`.deck` 动画继续使用原播放器。部署只需仓库里的 HTML/SVG，不需要 D2、WASM、CDN 或浏览器编译。
 
 ## 安装与重建
 
@@ -25,7 +25,11 @@ D2_BIN=/absolute/path/to/d2 node tools/diagrams/build.mjs --check diagrams/chNN/
 
 ## 固定参数与源码约束
 
-参数由 `tools/diagrams/config.json` 固定：D2 0.7.1、`dagre`、pad=24、scale=1、bundled Source Sans Pro（正文/粗体/斜体等）和 Source Code Pro（等宽）、parchment=104（Everglade Green）、dracula=200（Dark Mauve）。禁用系统自动 dark-theme，单独生成两份产物，避免操作系统主题覆盖站点主题。其他显式选项包含 bundle=true、sketch=false、center=false、根 board、无动画；固定 salt 由源路径与主题派生。构建清除会覆盖参数的 `D2_*`、`SCALE`、`OMIT_VERSION` 环境值。
+章节 D2 图优先用正交连线：同一行或列直接连接，错位时用水平、垂直线段以 90° 转弯，不画斜向捷径。连线样式使用 `style.border-radius: 0` 保留直角；节点可以有圆角。实页检查分支、回程箭头与标签，避免折线穿过无关节点。
+
+同层级的普通模块共用一组宽高；长说明放到连线或图注，不用放大某个框来强调它。容纳子节点的分组等确有需要时才例外。请求、回程和回填挤在同一个节点口时，改用独立泳道或分行展示，不堆小折角。
+
+参数由 `tools/diagrams/config.json` 固定：D2 0.7.1、`elk`、pad=24、scale=1、bundled Source Sans Pro（正文/粗体/斜体等）和 Source Code Pro（等宽）、parchment=104（Everglade Green）、dracula=200（Dark Mauve）。禁用系统自动 dark-theme，单独生成两份产物，避免操作系统主题覆盖站点主题。其他显式选项包含 bundle=true、sketch=false、center=false、根 board、无动画；固定 salt 由源路径与主题派生。构建清除会覆盖参数的 `D2_*`、`SCALE`、`OMIT_VERSION` 环境值。
 
 本最小链路接受自包含单图：不允许 D2 imports、外部 URL、icon/link/image、`d2-config` 或 layers/scenarios/steps。源图不覆盖布局和主题；引用依据放章节正文或工具说明。图内优先英文短标签，中文意义由双语图注补足，避免未嵌入的 CJK 字体依赖。样例：
 
@@ -39,6 +43,10 @@ D2 内嵌字体随 SVG 分发。生成后检查 SVG 不含脚本、事件属性�
 官方资料：[CLI 手册](https://d2lang.com/tour/man/)（在线手册可能已升级，本工具实际选项以 v0.7.1 `--help` 验证）、[主题](https://d2lang.com/tour/themes/)（`--theme` 与系统 dark-theme 的区别）、[导出](https://d2lang.com/tour/exports/)。本轮已实际运行该固定版本的 CLI 验证用法。
 
 ## 页面引用
+
+逐步图沿用 Ch01 `#world-map`：`figure.deck.d2-deck` 搭配帧标题、`.plot` 和原有 `figcaption`。`.plot` 里保留一块带原帧 ID、`title` 和 `desc` 的 `svg.board`；其中 `image.paper`、`image.night` 分别引用浅色、深色产物。重建后以产物根 SVG 的 `viewBox` 同步外层 `viewBox`，并将其宽度写入 `--drawing-width`，以免布局变了而播放器仍按旧尺寸显示。`--check` 只比对产物，不代替实页验收。定量图可以直接在同一画板内绘制，无需生成两份资产。
+
+旧版章节继续在 `body`、`bodyEn` 的 D2 代码块中放图；图源首行 `# alt: ...` 提供对应语言的无障碍名称，可见图注另写。手机上带名称的宽图在图框内横滚，不压缩整张图到不可读的字号。
 
 章节使用已有公共 `.static-diagram` 样式，不需要额外 JS：
 
