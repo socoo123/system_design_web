@@ -6,7 +6,26 @@
   <title>Ch07 · 分布式唯一 ID</title>
   <link rel="icon" href="../favicon.ico" sizes="48x48">
   <link rel="stylesheet" href="../assets/css/style.css">
-  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261120-3">
+  <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261201">
+  <style>
+    .id-chart { font: 600 20px var(--sans); }
+    .id-chart text { fill: rgb(var(--fg-strong)); }
+    .id-chart .meta { fill: rgb(var(--fg-muted)); font-size: 18px; font-weight: 525; }
+    .id-chart .metric { font-family: var(--mono); font-size: 22px; font-weight: 700; }
+    .id-chart .small { font-size: 18px; }
+    .id-chart .inverse { fill: #fff; }
+    .id-chart .sand { fill: #C9AD814D; stroke: #968371; }
+    .id-chart .aux { fill: #9F9CB749; stroke: #858396; }
+    .id-chart .active { fill: #A44722; stroke: #C07850; }
+    .id-chart .held { fill: rgb(var(--bg-inset)); stroke: #858396; stroke-dasharray: 7 5; }
+    .id-chart .fault { fill: #A6544020; stroke: #B35442; stroke-dasharray: 3 4; }
+    .id-chart rect, .id-chart circle { stroke-width: 2; }
+    .id-chart .guide { fill: none; stroke: #70828D; stroke-width: 2; }
+    .id-chart .rule { stroke: rgb(var(--border-strong)); stroke-width: 1; }
+    .id-chart .limit { stroke: #B35442; stroke-width: 3; stroke-dasharray: 4 4; }
+    .id-chart .open { fill: rgb(var(--bg-inset)); stroke: #B16A42; stroke-width: 3; }
+    .id-chart .closed { fill: #A44722; stroke: #C07850; stroke-width: 3; }
+  </style>
   <script src="../assets/js/boot.js"></script>
 </head>
 <body>
@@ -41,193 +60,181 @@
 <table><thead><tr><th><span class="lang-zh">教学假设</span><span class="lang-en">Teaching assumption</span></th><th><span class="lang-zh">取值与影响</span><span class="lang-en">Value and consequence</span></th></tr></thead><tbody><tr><td><span class="lang-zh">流量</span><span class="lang-en">Traffic</span></td><td><span class="lang-zh">正常情况下，每个实例每秒生成 5,000 个 ID；一个实例故障后，另一个要接管每秒 1 万个，实际承载能力需要测量</span><span class="lang-en">Normally 5,000/s each; the survivor needs measured capacity for 10,000/s</span></td></tr><tr><td><span class="lang-zh">位布局</span><span class="lang-en">Layout</span></td><td><span class="lang-zh">按 1 + 41 + 10 + 12 位划分；所有生成器使用统一的起始时间（epoch），时间字段到期后不能直接重置</span><span class="lang-en">1+41+10+12; shared epoch; no reset at expiry</span></td></tr><tr><td><span class="lang-zh">时钟</span><span class="lang-en">Clock</span></td><td><span class="lang-zh">回拨不超过 5 ms 时，最多等待 5 ms；回拨超过阈值或等待超时，就停止该生成器</span><span class="lang-en">Rollback ≤5 ms waits at most 5 ms; excess/timeout halts this generator</span></td></tr><tr><td><span class="lang-zh">授权</span><span class="lang-en">Grant</span></td><td><span class="lang-zh">每个授权窗覆盖 30,000 个毫秒时间戳，不表示固定 30 秒的实时租约</span><span class="lang-en">Each grant covers 30,000 millisecond timestamps, not a 30 s real-time lease</span></td></tr><tr><td><span class="lang-zh">号段</span><span class="lang-en">Segments</span></td><td><span class="lang-zh">每段 1,000 个号码（step=1,000），剩余 10% 时预取，示例预取延迟为 30 ms；均匀到达只用于估算</span><span class="lang-en">step=1,000; prefetch at 10% remaining, example latency 30 ms; uniform arrivals only for arithmetic</span></td></tr></tbody></table></section>
 
 <section><h2><span class="lang-zh">请求主流程：本地取号，确认订单提交后再返回</span><span class="lang-en">Global path: mint locally, respond after order commit</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s1t d1s1d">
-          <title id="d1s1t">Begin with the order handler</title>
-          <desc id="d1s1d">Client sends POST /orders to App 1; the order request is still pending.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SNOWFLAKE · one order request</text>
-            <rect x="195" y="90" width="480" height="265" rx="18" class="boundary"/><text x="211" y="111" class="tiny">APP HOST · SDK runs in this process</text>
-            <circle cx="44" cy="181" r="12" class="box"/><path d="M24 227 Q44 195 64 227" class="wire"/><text x="44" y="249" text-anchor="middle" class="label">Client</text>
-            <rect x="230" y="165" width="160" height="80" rx="12" class="box"/><text x="310" y="202" text-anchor="middle" class="label">App 1</text><text x="310" y="221" text-anchor="middle" class="sub">order handler</text>
-            <path d="M70 196 L220 196" class="wire"/><polygon points="230,196 220,201 220,191" class="head"/><text x="145" y="186" text-anchor="middle" class="tiny">POST /orders</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">订单请求尚未成功</span><span class="lang-en">The order request is pending</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 440 273" style="--drawing-width:440" class="board" role="img" aria-labelledby="d1s1t d1s1d">
+            <title id="d1s1t">订单请求尚未成功 / The order request is pending</title>
+            <desc id="d1s1d">客户端把 POST /orders 发给 App 1；尚未取号、写库或返回成功。 The client sends POST /orders to App 1; no ID, committed row or success response exists yet.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d1s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d1s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先看订单创建请求，暂时不画成功响应：拿到 ID 与订单提交成功是两件事。本例假设峰值每秒生成 1 万个 ID，每次创建订单都先在本地取号。</span><span class="lang-en">Start with the order request and leave its reply pending: an ID and a committed order are separate events. Assume 10,000 IDs/s, one local ID per creation.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s2t d1s2d">
-          <title id="d1s2t">Mint inside the process</title>
-          <desc id="d1s2d">Client to App 1; App 1 calls Generator 1 locally; Generator 1 returns the ID to App 1.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SNOWFLAKE · one order request</text>
-          <rect x="195" y="90" width="480" height="265" rx="18" class="boundary"/><text x="211" y="111" class="tiny">APP HOST · SDK runs in this process</text>
-          <circle cx="44" cy="181" r="12" class="box"/><path d="M24 227 Q44 195 64 227" class="wire"/><text x="44" y="249" text-anchor="middle" class="label">Client</text>
-          <rect x="230" y="165" width="160" height="80" rx="12" class="box"/><text x="310" y="202" text-anchor="middle" class="label">App 1</text><text x="310" y="221" text-anchor="middle" class="sub">order handler</text>
-          <path d="M70 196 L220 196" class="wire"/><polygon points="230,196 220,201 220,191" class="head"/><text x="145" y="186" text-anchor="middle" class="tiny">POST /orders</text>
-          <g class="is-new">
-            <rect x="480" y="165" width="160" height="80" rx="12" class="box"/><text x="560" y="202" text-anchor="middle" class="label">Generator 1</text><text x="560" y="221" text-anchor="middle" class="sub">local SDK</text>
-            <path d="M390 196 L470 196" class="wire"/><polygon points="480,196 470,201 470,191" class="head"/><text x="435" y="184" text-anchor="middle" class="tiny">nextId()</text><path d="M480 214 L400 214" class="wire reply"/><polygon points="390,214 400,209 400,219" class="head reply"/><text x="435" y="235" text-anchor="middle" class="tiny">ID</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">进程内取号，不请求注册中心</span><span class="lang-en">Mint inside the order process</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 664 465" style="--drawing-width:664" class="board" role="img" aria-labelledby="d1s2t d1s2d">
+            <title id="d1s2t">进程内取号，不请求注册中心 / Mint inside the order process</title>
+            <desc id="d1s2d">App 1 调用同一进程的 SDK。ID 返回给 App 1，不是返回给客户端的订单收据。 App 1 calls its in-process SDK. The returned ID goes to the handler, not to the client as an order receipt.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d1s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d1s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">把 SDK 放在 App 的同一进程内：App 调用 nextId()，生成器直接返回 ID。每次发号都不必往返注册中心或发号数据库；订单本身仍要写入数据库。</span><span class="lang-en">Put the SDK in the same process. nextId() and its ID close the local call. Minting needs no registry or allocation-database round trip; the order still needs storage.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s3t d1s3d">
-          <title id="d1s3t">Name the uniqueness tuple</title>
-          <desc id="d1s3d">Generator 1 returns an ID composed of timestamp, worker namespace and sequence to App 1.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SNOWFLAKE · one order request</text>
-          <rect x="195" y="90" width="480" height="265" rx="18" class="boundary"/><text x="211" y="111" class="tiny">APP HOST · SDK runs in this process</text>
-          <circle cx="44" cy="181" r="12" class="box"/><path d="M24 227 Q44 195 64 227" class="wire"/><text x="44" y="249" text-anchor="middle" class="label">Client</text>
-          <rect x="230" y="165" width="160" height="80" rx="12" class="box"/><text x="310" y="202" text-anchor="middle" class="label">App 1</text><text x="310" y="221" text-anchor="middle" class="sub">order handler</text>
-          <path d="M70 196 L220 196" class="wire"/><polygon points="230,196 220,201 220,191" class="head"/><text x="145" y="186" text-anchor="middle" class="tiny">POST /orders</text>
-          <rect x="480" y="165" width="160" height="80" rx="12" class="box"/><text x="560" y="202" text-anchor="middle" class="label">Generator 1</text><text x="560" y="221" text-anchor="middle" class="sub">local SDK</text>
-          <path d="M390 196 L470 196" class="wire"/><polygon points="480,196 470,201 470,191" class="head"/><text x="435" y="184" text-anchor="middle" class="tiny">nextId()</text><path d="M480 214 L400 214" class="wire reply"/><polygon points="390,214 400,209 400,219" class="head reply"/><text x="435" y="235" text-anchor="middle" class="tiny">ID</text>
-          <g class="is-new">
-            <rect x="445" y="135" width="195" height="20" rx="10" class="badge"/><text x="542.5" y="149" text-anchor="middle" class="badge-text">t + worker + sequence</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">三个字段共同区分一个 ID</span><span class="lang-en">Three fields identify one ID</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 695 465" style="--drawing-width:695" class="board" role="img" aria-labelledby="d1s3t d1s3d">
+            <title id="d1s3t">三个字段共同区分一个 ID / Three fields identify one ID</title>
+            <desc id="d1s3d">本地 SDK 返回编码后的时间戳、worker 和序列。12 位序列在同一 worker、同一毫秒内有 4,096 个槽位。 The SDK returns an encoded timestamp, worker and sequence. Twelve sequence bits give 4,096 slots per worker per millisecond.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d1s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d1s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">ID 由时间戳、生成器标识（worker）和序列共同区分。12 位序列提供 2^12 = 4,096 个槽位；要保证唯一，还须防止生成器身份被不安全地复用，并在时钟回拨时避免重复使用已经发过的组合。</span><span class="lang-en">Name the three dimensions: timestamp, worker, sequence. Twelve sequence bits provide 2^12 = 4,096 slots; safe worker reuse and rollback handling must protect previously issued tuples.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s4t d1s4d">
-          <title id="d1s4t">Commit the business row</title>
-          <desc id="d1s4d">App 1 mints through Generator 1, then writes the order to Primary; Primary confirms commit to App 1.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SNOWFLAKE · one order request</text>
-          <rect x="195" y="90" width="480" height="265" rx="18" class="boundary"/><text x="211" y="111" class="tiny">APP HOST · SDK runs in this process</text>
-          <circle cx="44" cy="181" r="12" class="box"/><path d="M24 227 Q44 195 64 227" class="wire"/><text x="44" y="249" text-anchor="middle" class="label">Client</text>
-          <rect x="230" y="165" width="160" height="80" rx="12" class="box"/><text x="310" y="202" text-anchor="middle" class="label">App 1</text><text x="310" y="221" text-anchor="middle" class="sub">order handler</text>
-          <path d="M70 196 L220 196" class="wire"/><polygon points="230,196 220,201 220,191" class="head"/><text x="145" y="186" text-anchor="middle" class="tiny">POST /orders</text>
-          <rect x="480" y="165" width="160" height="80" rx="12" class="box"/><text x="560" y="202" text-anchor="middle" class="label">Generator 1</text><text x="560" y="221" text-anchor="middle" class="sub">local SDK</text>
-          <path d="M390 196 L470 196" class="wire"/><polygon points="480,196 470,201 470,191" class="head"/><text x="435" y="184" text-anchor="middle" class="tiny">nextId()</text><path d="M480 214 L400 214" class="wire reply"/><polygon points="390,214 400,209 400,219" class="head reply"/><text x="435" y="235" text-anchor="middle" class="tiny">ID</text>
-          <rect x="445" y="135" width="195" height="20" rx="10" class="badge"/><text x="542.5" y="149" text-anchor="middle" class="badge-text">t + worker + sequence</text>
-          <g class="is-new">
-            <path d="M755 170 V235 A65 12 0 0 0 885 235 V170" class="store"/><ellipse cx="820" cy="170" rx="65" ry="12" class="store"/><text x="820" y="212.5" text-anchor="middle" class="label">Primary</text><text x="820" y="230.5" text-anchor="middle" class="sub">orders</text>
-            <path d="M325 245 L325 274 Q325 282 333 282 L787 282 Q795 282 795 274 L795 256.1" class="wire"/><polygon points="795,246.1 800,256.1 790,256.1" class="head"/><text x="545" y="274" text-anchor="middle" class="tiny">INSERT order(id, ...)</text><path d="M835 246.7 L835 314 Q835 322 827 322 L293 322 Q285 322 285 314 L285 255" class="wire reply"/><polygon points="285,245 290,255 280,255" class="head reply"/><text x="560" y="334" text-anchor="middle" class="tiny">commit confirmed</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">主库确认提交，才算创建订单</span><span class="lang-en">Commit the order row at Primary</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 910 657" style="--drawing-width:910" class="board" role="img" aria-labelledby="d1s4t d1s4d">
+            <title id="d1s4t">主库确认提交，才算创建订单 / Commit the order row at Primary</title>
+            <desc id="d1s4d">App 1 取得本地 ID，向订单主库插入该订单，再收到提交确认。取号后写入失败允许留下空洞。 App 1 mints locally, inserts the order at Primary and receives commit confirmation. An unused ID may become a gap.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d1s4.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d1s4.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">接上订单库后，App 1 先取号，再执行 INSERT；订单主库（Primary）确认提交后，把结果返回 App 1。取到号码却未能写成订单时，可以留下空洞；回收这些号码会增加重复风险。</span><span class="lang-en">Now add order storage. App 1 mints, INSERTs, and receives commit confirmation from Primary. Unused IDs may leave gaps; reclaiming gaps introduces duplicate risk.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d1s5t d1s5d">
-          <title id="d1s5t">Return only after commit</title>
-          <desc id="d1s5d">Client to App 1 to Generator 1 and back; App 1 to Primary and back; App 1 returns 201 and ID to Client after commit.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SNOWFLAKE · one order request</text>
-          <rect x="195" y="90" width="480" height="265" rx="18" class="boundary"/><text x="211" y="111" class="tiny">APP HOST · SDK runs in this process</text>
-          <circle cx="44" cy="181" r="12" class="box"/><path d="M24 227 Q44 195 64 227" class="wire"/><text x="44" y="249" text-anchor="middle" class="label">Client</text>
-          <rect x="230" y="165" width="160" height="80" rx="12" class="box"/><text x="310" y="202" text-anchor="middle" class="label">App 1</text><text x="310" y="221" text-anchor="middle" class="sub">order handler</text>
-          <path d="M70 196 L220 196" class="wire"/><polygon points="230,196 220,201 220,191" class="head"/><text x="145" y="186" text-anchor="middle" class="tiny">POST /orders</text>
-          <rect x="480" y="165" width="160" height="80" rx="12" class="box"/><text x="560" y="202" text-anchor="middle" class="label">Generator 1</text><text x="560" y="221" text-anchor="middle" class="sub">local SDK</text>
-          <path d="M390 196 L470 196" class="wire"/><polygon points="480,196 470,201 470,191" class="head"/><text x="435" y="184" text-anchor="middle" class="tiny">nextId()</text><path d="M480 214 L400 214" class="wire reply"/><polygon points="390,214 400,209 400,219" class="head reply"/><text x="435" y="235" text-anchor="middle" class="tiny">ID</text>
-          <rect x="445" y="135" width="195" height="20" rx="10" class="badge"/><text x="542.5" y="149" text-anchor="middle" class="badge-text">t + worker + sequence</text>
-          <path d="M755 170 V235 A65 12 0 0 0 885 235 V170" class="store"/><ellipse cx="820" cy="170" rx="65" ry="12" class="store"/><text x="820" y="212.5" text-anchor="middle" class="label">Primary</text><text x="820" y="230.5" text-anchor="middle" class="sub">orders</text>
-          <path d="M325 245 L325 274 Q325 282 333 282 L787 282 Q795 282 795 274 L795 256.1" class="wire"/><polygon points="795,246.1 800,256.1 790,256.1" class="head"/><text x="545" y="274" text-anchor="middle" class="tiny">INSERT order(id, ...)</text><path d="M835 246.7 L835 314 Q835 322 827 322 L293 322 Q285 322 285 314 L285 255" class="wire reply"/><polygon points="285,245 290,255 280,255" class="head reply"/><text x="560" y="334" text-anchor="middle" class="tiny">commit confirmed</text>
-          <g class="is-new">
-            <path d="M230 214 L80 214" class="wire reply"/><polygon points="70,214 80,209 80,219" class="head reply"/><text x="145" y="235" text-anchor="middle" class="tiny">201 + ID</text>
-            <text x="735" y="110" class="tiny">No DB call to mint an ID</text>
-            <text x="735" y="130" class="tiny">DB commit creates the order</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">201 在提交确认之后返回</span><span class="lang-en">Return 201 only after commit</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 910 753" style="--drawing-width:910" class="board" role="img" aria-labelledby="d1s5t d1s5d">
+            <title id="d1s5t">201 在提交确认之后返回 / Return 201 only after commit</title>
+            <desc id="d1s5d">本地取号、插入订单、确认提交、返回 201 和 ID：成功回执的发送方是 App 1，而不是生成器。 App 1 mints, inserts, waits for commit confirmation, then returns 201 and the ID. The SDK does not send the order response.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d1s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d1s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">完整流程中，App 1 只有在业务提交后才返回 201。4,096 × 1,000 = 4,096,000 表示位布局每秒能容纳的槽位上限，并非端到端压测结果。</span><span class="lang-en">The complete picture returns 201 from App 1 after the business commit. 4,096 × 1,000 = 4,096,000 is a layout ceiling, not an end-to-end benchmark.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>第一组图的最后一帧就是整体方案：客户端（Client）经 App 调用进程内的生成器（Generator），随后由 App 向订单主库（Primary）提交订单，最后返回 201。注册中心（Registry）不参与每次发号，订单库仍在业务请求路径上。如果进程在取号之后、执行 INSERT 之前崩溃，只会留下空洞，这个号码不能回收重用。</p><p><strong>唯一性要按字段分别证明。</strong>不同毫秒由时间戳 timestamp 区分，同一毫秒内的不同生成器由 worker 字段区分，同一生成器在同一毫秒内的调用则由受保护的序列区分。每个授权窗只能由一份状态机使用，不同进程代次使用互不相交的时间窗。本地也不能只锁住序列 sequence：比较上次发号时间 last、重置或递增序列，以及更新 last，必须在同一个串行过程里完成。</p><p><strong>业务幂等还需要单独保证。</strong>订单行要同时保存 ID、调用者、幂等键和请求摘要。数据库通过 UNIQUE(caller, key)，让同一调用者使用同一幂等键发起的竞争请求最多提交一行。遇到重复键时，查回原 ID，并检查请求摘要是否一致；如果同一个键被用于不同内容，就返回冲突。订单已经提交、但回执丢失时，重试应返回原订单，不能因为又拿到了一个唯一 ID 就再次执行 INSERT。若幂等记录与订单分表保存，两者必须在同一事务中提交。</p><p>API 应把大整数 ID 编成十进制字符串。JSON 跨实现能精确互通的整数范围只有 ±(2^53−1)，JavaScript 的 Number 可能丢失 ID 的低位。<a href="#ref6">[6]</a></p></div><div class="lang-en"><p>The final frame is the overview: Client→App→in-process Generator, then App→Primary commits the order before 201. Registry is off the per-ID hot path; the order database remains on the business path. A crash between minting and INSERT leaves a gap; never reclaim the ID.</p><p><strong>Prove uniqueness field by field:</strong> timestamp separates time slices, worker separates issuers within a slice, and the protected sequence separates calls within one worker/slice. One grant has one state machine; process generations use disjoint windows. Locking sequence alone is insufficient: last comparison, reset/increment, and last update must serialize together.</p><p><strong>Business idempotency is separate:</strong> store ID, caller, idempotency key, and request digest on the order row. UNIQUE(caller, key) permits only one competing insert to commit. On a duplicate, fetch the existing ID and check the digest; reject key reuse with different content. After a lost commit reply, return the original order instead of inserting another freshly minted ID. Separate idempotency and order tables must commit in one transaction.</p><p>Transmit large IDs as decimal strings. JSON interoperable exact integers are limited to ±(2^53−1); JavaScript Number may lose low bits. <a href="#ref6">[6]</a></p></div></div>
 </section>
 
 <section><h2><span class="lang-zh">位预算：能编码多少，不代表每秒能执行多少</span><span class="lang-en">Bit budget: encodable space is not execution throughput</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s1t d2s1d">
-          <title id="d2s1t">Read time before packing</title>
-          <desc id="d2s1d">Generator 1 reads Clock and receives now in milliseconds; no ID is emitted yet.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">BIT LAYOUT · 1 + 41 + 10 + 12 = 64</text>
-            <rect x="385" y="115" width="205" height="90" rx="12" class="box"/><text x="487.5" y="157" text-anchor="middle" class="label">Generator 1</text><text x="487.5" y="176" text-anchor="middle" class="sub">serialize state updates</text>
-            <rect x="140" y="125" width="155" height="70" rx="12" class="box"/><text x="217.5" y="157" text-anchor="middle" class="label">Clock</text><text x="217.5" y="176" text-anchor="middle" class="sub">wall time in ms</text>
-            <path d="M385 145 L305 145" class="wire"/><polygon points="295,145 305,140 305,150" class="head"/><text x="340" y="133" text-anchor="middle" class="tiny">read</text><path d="M295 166 L375 166" class="wire reply"/><polygon points="385,166 375,171 375,161" class="head reply"/><text x="340" y="185" text-anchor="middle" class="tiny">now</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">从共同的 epoch 计算相对毫秒</span><span class="lang-en">Measure milliseconds from one epoch</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 465 497" style="--drawing-width:465" class="board" role="img" aria-labelledby="d2s1t d2s1d">
+            <title id="d2s1t">从共同的 epoch 计算相对毫秒 / Measure milliseconds from one epoch</title>
+            <desc id="d2s1d">本地生成器读取墙钟得到 now，再减去所有生成器共用的 epoch 得到 t。此时尚未发号。 The local generator samples wall time and subtracts the shared epoch to obtain t. No ID has been emitted.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d2s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d2s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">生成器先读取以毫秒计的墙钟，再用 now − epoch 得到相对时间。起始时间 epoch 是命名空间的一部分，所有生成器必须一致；时间字段到期时，不能悄悄换一个起点继续发号。</span><span class="lang-en">Read wall time in milliseconds and use now − epoch. The epoch belongs to the namespace, must match across workers, and cannot silently change at expiry.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s2t d2s2d">
-          <title id="d2s2t">Update timestamp and sequence together</title>
-          <desc id="d2s2d">Generator 1 reads Clock, then atomically updates Local state and receives a unique timestamp-sequence pair.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">BIT LAYOUT · 1 + 41 + 10 + 12 = 64</text>
-          <rect x="385" y="115" width="205" height="90" rx="12" class="box"/><text x="487.5" y="157" text-anchor="middle" class="label">Generator 1</text><text x="487.5" y="176" text-anchor="middle" class="sub">serialize state updates</text>
-          <rect x="140" y="125" width="155" height="70" rx="12" class="box"/><text x="217.5" y="157" text-anchor="middle" class="label">Clock</text><text x="217.5" y="176" text-anchor="middle" class="sub">wall time in ms</text>
-          <path d="M385 145 L305 145" class="wire"/><polygon points="295,145 305,140 305,150" class="head"/><text x="340" y="133" text-anchor="middle" class="tiny">read</text><path d="M295 166 L375 166" class="wire reply"/><polygon points="385,166 375,171 375,161" class="head reply"/><text x="340" y="185" text-anchor="middle" class="tiny">now</text>
-          <g class="is-new">
-            <rect x="735" y="125" width="170" height="70" rx="12" class="box"/><text x="820" y="157" text-anchor="middle" class="label">Local state</text><text x="820" y="176" text-anchor="middle" class="sub">last_t + sequence</text>
-            <path d="M590 145 L725 145" class="wire"/><polygon points="735,145 725,150 725,140" class="head"/><text x="660" y="133" text-anchor="middle" class="tiny">advance / increment</text><path d="M735 166 L600 166" class="wire reply"/><polygon points="590,166 600,161 600,171" class="head reply"/><text x="660" y="185" text-anchor="middle" class="tiny">unique pair</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">时间与序列由同一临界区更新</span><span class="lang-en">Serialize time and sequence together</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 680 561" style="--drawing-width:680" class="board" role="img" aria-labelledby="d2s2t d2s2d">
+            <title id="d2s2t">时间与序列由同一临界区更新 / Serialize time and sequence together</title>
+            <desc id="d2s2d">生成器在同一临界区读时钟，并比较、更新 last 与 seq。新毫秒才从 0 开始；同毫秒须递增，4095 后不能绕回。 One critical section samples the clock and updates last and seq together. Reset only on a later millisecond; equality increments and sequence 4095 cannot wrap.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d2s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d2s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">把上次发号时间和序列放在同一份受保护的状态中。进入新毫秒时重置序列，同一毫秒内每次加 1；发到 4095 后，必须等时间戳严格增大，才能再次使用序列 0。</span><span class="lang-en">Protect one shared state. Reset on a new millisecond, increment within the same one, and after 4095 wait for a strictly greater timestamp before emitting sequence 0.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s3t d2s3d">
-          <title id="d2s3t">Put time in the high bits</title>
-          <desc id="d2s3d">The sign bit is zero; a 41-bit relative timestamp occupies the high effective bits of the packed ID.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">BIT LAYOUT · 1 + 41 + 10 + 12 = 64</text>
-          <rect x="385" y="115" width="205" height="90" rx="12" class="box"/><text x="487.5" y="157" text-anchor="middle" class="label">Generator 1</text><text x="487.5" y="176" text-anchor="middle" class="sub">serialize state updates</text>
-          <rect x="140" y="125" width="155" height="70" rx="12" class="box"/><text x="217.5" y="157" text-anchor="middle" class="label">Clock</text><text x="217.5" y="176" text-anchor="middle" class="sub">wall time in ms</text>
-          <path d="M385 145 L305 145" class="wire"/><polygon points="295,145 305,140 305,150" class="head"/><text x="340" y="133" text-anchor="middle" class="tiny">read</text><path d="M295 166 L375 166" class="wire reply"/><polygon points="385,166 375,171 375,161" class="head reply"/><text x="340" y="185" text-anchor="middle" class="tiny">now</text>
-          <rect x="735" y="125" width="170" height="70" rx="12" class="box"/><text x="820" y="157" text-anchor="middle" class="label">Local state</text><text x="820" y="176" text-anchor="middle" class="sub">last_t + sequence</text>
-          <path d="M590 145 L725 145" class="wire"/><polygon points="735,145 725,150 725,140" class="head"/><text x="660" y="133" text-anchor="middle" class="tiny">advance / increment</text><path d="M735 166 L600 166" class="wire reply"/><polygon points="590,166 600,161 600,171" class="head reply"/><text x="660" y="185" text-anchor="middle" class="tiny">unique pair</text>
-          <g class="is-new">
-            <rect x="140" y="275" width="45" height="55" rx="12" class="box"/><text x="162.5" y="299.5" text-anchor="middle" class="label">0</text><text x="162.5" y="318.5" text-anchor="middle" class="sub">1 bit</text><rect x="185" y="275" width="440" height="55" rx="12" class="box"/><text x="405" y="299.5" text-anchor="middle" class="label">timestamp - epoch</text><text x="405" y="318.5" text-anchor="middle" class="sub">41 bits</text>
-            <path d="M488 205 L488 265" class="wire"/><polygon points="488,275 483,265 493,265" class="head"/><text x="508" y="247" class="tiny">pack tuple</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">最高有效字段是相对毫秒</span><span class="lang-en">Relative time occupies the high field</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 262" style="--drawing-width:760" class="board id-chart" role="img" aria-labelledby="d2s3t d2s3d">
+            <title id="d2s3t">最高有效字段是相对毫秒 / Relative time occupies the high field</title>
+            <desc id="d2s3d">按位宽绘制：第 63 位为 0，第 62 至 22 位放 41 位相对时间，低 22 位待分配。 To scale: bit 63 is zero, bits 62–22 hold 41 relative timestamp bits, and 22 lower bits remain.</desc>
+            <text x="28" y="31">64 位 / 64 bits</text>
+            <text x="732" y="31" class="meta" text-anchor="end">MSB → LSB</text>
+            <text x="28" y="63" class="meta">63</text>
+            <text x="92" y="63" class="meta">62 … 22</text>
+            <text x="732" y="63" class="meta" text-anchor="end">0</text>
+            <rect x="28" y="76" width="11" height="48" rx="0" class="sand"/>
+            <rect x="39" y="76" width="451" height="48" rx="0" class="aux"/>
+            <text x="264.5" y="107" text-anchor="middle">相对毫秒 / Timestamp · 41</text>
+            <path d="M33 125 V147 H44" class="guide"/>
+            <text x="51" y="154" class="small">符号 / sign = 0</text>
+            <rect x="490" y="76" width="242" height="48" rx="0" class="held"/><text x="611.0" y="107.0" class="small" text-anchor="middle">低 22 位 / 22 low bits</text>
+            <text x="28" y="207" class="metric">t = now − epoch</text>
+            <text x="28" y="240" class="meta">时间的高低位次 ≠ 请求到达次序 / Field order ≠ arrival order</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先看符号位和时间字段：符号位始终为 0，后面的 41 位记录相对毫秒，因此跨时间片大致有序。同一毫秒内，worker 字段的数值顺序并不代表请求到达顺序。</span><span class="lang-en">Add sign and time first. The sign stays zero and the high 41 effective bits track milliseconds. Worker-bit order within a millisecond is not request-arrival order.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s4t d2s4d">
-          <title id="d2s4t">Budget workers against bursts</title>
-          <desc id="d2s4d">The 64-bit strip adds 10 worker bits and 12 sequence bits; Clock and Local state feed Generator 1.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">BIT LAYOUT · 1 + 41 + 10 + 12 = 64</text>
-          <rect x="385" y="115" width="205" height="90" rx="12" class="box"/><text x="487.5" y="157" text-anchor="middle" class="label">Generator 1</text><text x="487.5" y="176" text-anchor="middle" class="sub">serialize state updates</text>
-          <rect x="140" y="125" width="155" height="70" rx="12" class="box"/><text x="217.5" y="157" text-anchor="middle" class="label">Clock</text><text x="217.5" y="176" text-anchor="middle" class="sub">wall time in ms</text>
-          <path d="M385 145 L305 145" class="wire"/><polygon points="295,145 305,140 305,150" class="head"/><text x="340" y="133" text-anchor="middle" class="tiny">read</text><path d="M295 166 L375 166" class="wire reply"/><polygon points="385,166 375,171 375,161" class="head reply"/><text x="340" y="185" text-anchor="middle" class="tiny">now</text>
-          <rect x="735" y="125" width="170" height="70" rx="12" class="box"/><text x="820" y="157" text-anchor="middle" class="label">Local state</text><text x="820" y="176" text-anchor="middle" class="sub">last_t + sequence</text>
-          <path d="M590 145 L725 145" class="wire"/><polygon points="735,145 725,150 725,140" class="head"/><text x="660" y="133" text-anchor="middle" class="tiny">advance / increment</text><path d="M735 166 L600 166" class="wire reply"/><polygon points="590,166 600,161 600,171" class="head reply"/><text x="660" y="185" text-anchor="middle" class="tiny">unique pair</text>
-          <rect x="140" y="275" width="45" height="55" rx="12" class="box"/><text x="162.5" y="299.5" text-anchor="middle" class="label">0</text><text x="162.5" y="318.5" text-anchor="middle" class="sub">1 bit</text><rect x="185" y="275" width="440" height="55" rx="12" class="box"/><text x="405" y="299.5" text-anchor="middle" class="label">timestamp - epoch</text><text x="405" y="318.5" text-anchor="middle" class="sub">41 bits</text>
-          <path d="M488 205 L488 265" class="wire"/><polygon points="488,275 483,265 493,265" class="head"/><text x="508" y="247" class="tiny">pack tuple</text>
-          <g class="is-new">
-            <rect x="625" y="275" width="135" height="55" rx="12" class="box"/><text x="692.5" y="299.5" text-anchor="middle" class="label">worker</text><text x="692.5" y="318.5" text-anchor="middle" class="sub">10 bits</text><rect x="760" y="275" width="145" height="55" rx="12" class="box"/><text x="832.5" y="299.5" text-anchor="middle" class="label">sequence</text><text x="832.5" y="318.5" text-anchor="middle" class="sub">12 bits</text>
-            <text x="160" y="68" class="tiny">2^10 = 1,024 namespaces; 2^12 = 4,096 slots/ms</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">低 22 位如何分给 worker 与序列？</span><span class="lang-en">Divide the lower 22 bits</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 324" style="--drawing-width:760" class="board id-chart" role="img" aria-labelledby="d2s4t d2s4d">
+            <title id="d2s4t">低 22 位如何分给 worker 与序列？ / Divide the lower 22 bits</title>
+            <desc id="d2s4d">第 21 至 12 位编码 worker，第 11 至 0 位编码序列。10+12 是 1,024 个 worker 各有 4,096 个槽位；11+11 时两项都为 2,048。 Bits 21–12 encode the worker and bits 11–0 the sequence. A 10+12 split gives 1,024 workers and 4,096 slots each per ms; 11+11 gives 2,048 of each.</desc>
+            <text x="28" y="31">64 位 / 64 bits</text>
+            <text x="732" y="31" class="meta" text-anchor="end">MSB → LSB</text>
+            <text x="28" y="63" class="meta">63</text>
+            <text x="92" y="63" class="meta">62 … 22</text>
+            <text x="732" y="63" class="meta" text-anchor="end">0</text>
+            <rect x="28" y="76" width="11" height="48" rx="0" class="sand"/>
+            <rect x="39" y="76" width="451" height="48" rx="0" class="aux"/>
+            <text x="264.5" y="107" text-anchor="middle">相对毫秒 / Timestamp · 41</text>
+            <path d="M33 125 V147 H44" class="guide"/>
+            <text x="51" y="154" class="small">符号 / sign = 0</text>
+            <text x="494" y="63" class="meta">21 … 12</text>
+            <text x="604" y="63" class="meta">11 …</text>
+            <rect x="490" y="76" width="110" height="48" rx="0" class="sand"/><text x="545.0" y="107.0" class="small" text-anchor="middle">worker · 10</text>
+            <rect x="600" y="76" width="132" height="48" rx="0" class="aux"/><text x="666.0" y="107.0" class="small" text-anchor="middle">seq · 12</text>
+            <path d="M28 177 H732" class="rule"/>
+            <text x="28" y="209" class="small">低位分配 / Low split</text>
+            <text x="301" y="209" class="small">worker 数 / Workers</text>
+            <text x="540" y="209" class="small">每 worker 每 ms</text>
+            <text x="540" y="231" class="meta">Slots / worker / ms</text>
+            <text x="28" y="264" class="metric">10 + 12</text>
+            <text x="301" y="264" class="metric">1,024</text>
+            <text x="540" y="264" class="metric">4,096</text>
+            <text x="28" y="298" class="metric">11 + 11</text>
+            <text x="301" y="298" class="metric">2,048</text>
+            <text x="540" y="298" class="metric">2,048</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">余下 22 位分为 10 位生成器标识和 12 位序列，能表示 1,024 个生成器，每个生成器每毫秒有 4,096 个槽位。若改成 11 + 11，生成器标识数量翻倍，每个生成器的单毫秒容量则减半。</span><span class="lang-en">Split the remaining 22 bits into 10 + 12: 1,024 workers and 4,096 slots per worker per millisecond. An 11 + 11 split doubles workers and halves per-millisecond capacity.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d2s5t d2s5d">
-          <title id="d2s5t">Show the shift and lifetime</title>
-          <desc id="d2s5d">Generator 1 packs the checked tuple into sign, 41 timestamp bits, 10 worker bits and 12 sequence bits; the formula shifts time by 22 and worker by 12.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">BIT LAYOUT · 1 + 41 + 10 + 12 = 64</text>
-          <rect x="385" y="115" width="205" height="90" rx="12" class="box"/><text x="487.5" y="157" text-anchor="middle" class="label">Generator 1</text><text x="487.5" y="176" text-anchor="middle" class="sub">serialize state updates</text>
-          <rect x="140" y="125" width="155" height="70" rx="12" class="box"/><text x="217.5" y="157" text-anchor="middle" class="label">Clock</text><text x="217.5" y="176" text-anchor="middle" class="sub">wall time in ms</text>
-          <path d="M385 145 L305 145" class="wire"/><polygon points="295,145 305,140 305,150" class="head"/><text x="340" y="133" text-anchor="middle" class="tiny">read</text><path d="M295 166 L375 166" class="wire reply"/><polygon points="385,166 375,171 375,161" class="head reply"/><text x="340" y="185" text-anchor="middle" class="tiny">now</text>
-          <rect x="735" y="125" width="170" height="70" rx="12" class="box"/><text x="820" y="157" text-anchor="middle" class="label">Local state</text><text x="820" y="176" text-anchor="middle" class="sub">last_t + sequence</text>
-          <path d="M590 145 L725 145" class="wire"/><polygon points="735,145 725,150 725,140" class="head"/><text x="660" y="133" text-anchor="middle" class="tiny">advance / increment</text><path d="M735 166 L600 166" class="wire reply"/><polygon points="590,166 600,161 600,171" class="head reply"/><text x="660" y="185" text-anchor="middle" class="tiny">unique pair</text>
-          <rect x="140" y="275" width="45" height="55" rx="12" class="box"/><text x="162.5" y="299.5" text-anchor="middle" class="label">0</text><text x="162.5" y="318.5" text-anchor="middle" class="sub">1 bit</text><rect x="185" y="275" width="440" height="55" rx="12" class="box"/><text x="405" y="299.5" text-anchor="middle" class="label">timestamp - epoch</text><text x="405" y="318.5" text-anchor="middle" class="sub">41 bits</text>
-          <path d="M488 205 L488 265" class="wire"/><polygon points="488,275 483,265 493,265" class="head"/><text x="508" y="247" class="tiny">pack tuple</text>
-          <rect x="625" y="275" width="135" height="55" rx="12" class="box"/><text x="692.5" y="299.5" text-anchor="middle" class="label">worker</text><text x="692.5" y="318.5" text-anchor="middle" class="sub">10 bits</text><rect x="760" y="275" width="145" height="55" rx="12" class="box"/><text x="832.5" y="299.5" text-anchor="middle" class="label">sequence</text><text x="832.5" y="318.5" text-anchor="middle" class="sub">12 bits</text>
-          <text x="160" y="68" class="tiny">2^10 = 1,024 namespaces; 2^12 = 4,096 slots/ms</text>
-          <g class="is-new">
-            <text x="140" y="347" class="clock">ID = (t &lt;&lt; 22) | (worker &lt;&lt; 12) | sequence</text>
-            <text x="140" y="366" class="tiny">2^41 ms / (1,000 x 60 x 60 x 24 x 365.25) = 69.68 years</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">先检查范围，再按位拼接</span><span class="lang-en">Validate the fields before packing</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 760 346" style="--drawing-width:760" class="board id-chart" role="img" aria-labelledby="d2s5t d2s5d">
+            <title id="d2s5t">先检查范围，再按位拼接 / Validate the fields before packing</title>
+            <desc id="d2s5d">t 左移 22 位，worker 左移 12 位，再按位或上 seq。41 位毫秒跨度约 69.68 年；本例从 t≥1 开始。 Shift t left by 22 and worker by 12, then OR in seq. The 41-bit millisecond span is about 69.68 years; this example starts at t ≥ 1.</desc>
+            <text x="28" y="31">64 位 / 64 bits</text>
+            <text x="732" y="31" class="meta" text-anchor="end">MSB → LSB</text>
+            <text x="28" y="63" class="meta">63</text>
+            <text x="92" y="63" class="meta">62 … 22</text>
+            <text x="732" y="63" class="meta" text-anchor="end">0</text>
+            <rect x="28" y="76" width="11" height="48" rx="0" class="sand"/>
+            <rect x="39" y="76" width="451" height="48" rx="0" class="aux"/>
+            <text x="264.5" y="107" text-anchor="middle">相对毫秒 / Timestamp · 41</text>
+            <path d="M33 125 V147 H44" class="guide"/>
+            <text x="51" y="154" class="small">符号 / sign = 0</text>
+            <text x="494" y="63" class="meta">21 … 12</text>
+            <text x="604" y="63" class="meta">11 …</text>
+            <rect x="490" y="76" width="110" height="48" rx="0" class="sand"/><text x="545.0" y="107.0" class="small" text-anchor="middle">worker · 10</text>
+            <rect x="600" y="76" width="132" height="48" rx="0" class="aux"/><text x="666.0" y="107.0" class="small" text-anchor="middle">seq · 12</text>
+            <path d="M28 177 H732" class="rule"/>
+            <text x="28" y="213" class="metric">ID = (t &lt;&lt; 22) | (worker &lt;&lt; 12) | seq</text>
+            <text x="28" y="249" class="small">1 ≤ t &lt; 2⁴¹     ·     0 ≤ worker &lt; 1,024     ·     0 ≤ seq &lt; 4,096</text>
+            <text x="28" y="290" class="metric">2⁴¹ ms ≈ 69.68 years</text>
+            <text x="28" y="322" class="meta">到期不能换 epoch 或绕回 / No silent re-epoch or wrap</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">完整布局把时间左移 22 位、worker 左移 12 位，再与序列拼接。时间字段可覆盖 2^41 ms ÷ (1,000 × 60 × 60 × 24 × 365.25) ≈ 69.68 年。拼接前必须检查范围，不能让溢出后的值绕回历史发号空间。</span><span class="lang-en">Pack time at shift 22 and worker at shift 12, then OR the sequence. 2^41 ms ÷ (1,000 × 60 × 60 × 24 × 365.25) ≈ 69.68 years. Validate range; overflow cannot wrap into old IDs.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>拼接公式为 <code>ID = (t &lt;&lt; 22) | (worker &lt;&lt; 12) | seq</code>，其中 t=now−epoch。历史 Snowflake 把 10 位身份字段拆成 5 位机房标识和 5 位 worker 标识；本章将它们合并，编码预算不变。<a href="#ref1">[1]</a> 输入必须满足 0≤t&lt;2^41、0≤worker&lt;1024、0≤seq&lt;4096，不能用掩码把越界问题隐藏起来。符号位为 0 只能保证非负，三个字段全为 0 时，ID 仍然是 0。因此，本章可运行示例不使用 t=0 的整个时间片，而是从 t≥1 开始发号，以满足 ID 必须为正数的要求。</p></div><div class="lang-en"><p>Pack <code>ID = (t &lt;&lt; 22) | (worker &lt;&lt; 12) | seq</code>, where t=now−epoch. Historical Snowflake splits the ten identity bits into five datacenter and five worker bits; combining them preserves the budget. <a href="#ref1">[1]</a> Require 0≤t&lt;2^41, 0≤worker&lt;1024, and 0≤seq&lt;4096; never hide invalid input with masks. A zero sign guarantees nonnegative values, not positivity: the all-zero tuple is zero. The runnable example reserves the entire t=0 slice and starts at t≥1.</p></div></div>
@@ -235,87 +242,117 @@
 </section>
 
 <section><h2><span class="lang-zh">生成器生命周期：先持久预留时间窗，再本地发号</span><span class="lang-en">Worker lifecycle: durably reserve time before minting</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s1t d3s1d">
-          <title id="d3s1t">Startup is a gate</title>
-          <desc id="d3s1d">Worker 7 uses a committed timestamp window. Registry persists generation and exclusive upper bound H; restart reserves a disjoint window and never replays the old grant.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">WORKER LIFECYCLE · committed time windows</text>
-            <rect x="140" y="125" width="140" height="70" rx="12" class="box"/><text x="210" y="157" text-anchor="middle" class="label">START</text><text x="210" y="176" text-anchor="middle" class="sub">do not mint yet</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">配置 worker=7 并不授予时间窗</span><span class="lang-en">A worker number is not a grant</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 720 158" style="--drawing-width:720" class="board id-chart" role="img" aria-labelledby="d3s1t d3s1d">
+            <title id="d3s1t">配置 worker=7 并不授予时间窗 / A worker number is not a grant</title>
+            <desc id="d3s1d">worker 7 的启动状态机没有已提交的授权窗；只有配置而没有发号权限。 At startup, worker 7 has a configured number but no committed timestamp window and cannot mint.</desc>
+            <rect x="28" y="22" width="172" height="47" rx="5" class="aux"/>
+            <text x="114" y="52" class="small" text-anchor="middle">worker = 7</text>
+            <text x="222" y="52">启动 / START</text>
+            <path d="M28 90 H692" class="rule"/>
+            <rect x="28" y="107" width="156" height="35" rx="5" class="held"/><text x="106.0" y="131.5" class="small" text-anchor="middle">无窗 / No grant</text>
+            <text x="210" y="132" class="small">配置编号 ≠ 授权 / No grant, no IDs</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">生成器启动时先取得授权。仅配置 worker=7，并不能证明这个进程有权使用该标识。下面采用已提交的时间窗 [L,H) 分配发号空间，worker 的整数值本身不能充当分布式锁。</span><span class="lang-en">Acquire authority at startup; configuring worker=7 proves nothing. This design uses a committed timestamp window [L,H), not the worker integer as a distributed lock.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s2t d3s2d">
-          <title id="d3s2t">Admit one active owner</title>
-          <desc id="d3s2d">Worker 7 uses a committed timestamp window. Registry persists generation and exclusive upper bound H; restart reserves a disjoint window and never replays the old grant.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">WORKER LIFECYCLE · committed time windows</text>
-          <rect x="140" y="125" width="140" height="70" rx="12" class="box"/><text x="210" y="157" text-anchor="middle" class="label">START</text><text x="210" y="176" text-anchor="middle" class="sub">do not mint yet</text>
-          <g class="is-new">
-            <rect x="440" y="125" width="200" height="70" rx="12" class="box"/><text x="540" y="157" text-anchor="middle" class="label">Generator 1</text><text x="540" y="176" text-anchor="middle" class="sub">ACTIVE · worker 7</text>
-            <path d="M280 160 L430 160" class="wire"/><polygon points="440,160 430,165 430,155" class="head"/><text x="360" y="148" text-anchor="middle" class="tiny">admit only after checks</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">一个已提交窗口只交给一个活状态机</span><span class="lang-en">One live state machine per grant</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 730 278" style="--drawing-width:730" class="board id-chart" role="img" aria-labelledby="d3s2t d3s2d">
+            <title id="d3s2t">一个已提交窗口只交给一个活状态机 / One live state machine per grant</title>
+            <desc id="d3s2d">示例授权 [1000,1030) 包含下界，不含上界。只有确认提交且 L≤now&lt;H 时唯一活状态机才可进入 ACTIVE。 The example grant [1000,1030) includes L and excludes H. Only the single live owner can enter ACTIVE after commit with L ≤ now &lt; H.</desc>
+            <rect x="28" y="22" width="172" height="47" rx="5" class="aux"/>
+            <text x="114" y="52" class="small" text-anchor="middle">worker = 7</text>
+            <text x="222" y="52">确认提交 / Commit confirmed</text>
+            <text x="28" y="109" class="meta">相对时间 / t (ms)</text>
+            <path d="M185 137 H699" class="guide"/>
+            <path d="M210 132 v10" class="guide"/><text x="210" y="121" class="small" text-anchor="middle">1000</text>
+            <path d="M440 132 v10" class="guide"/><text x="440" y="121" class="small" text-anchor="middle">1030</text>
+            <path d="M670 132 v10" class="guide"/><text x="670" y="121" class="small" text-anchor="middle">1060</text>
+            <text x="28" y="187" class="small">旧代 / Owner</text>
+            <rect x="210" y="159" width="230" height="42" rx="0" class="aux"/>
+            <text x="325.0" y="187" class="small" text-anchor="middle">[1000, 1030)</text>
+            <circle cx="210" cy="180" r="6" class="closed"/>
+            <circle cx="440" cy="180" r="6" class="open"/>
+            <text x="28" y="245" class="metric">L ≤ now &lt; H</text>
+            <text x="235" y="245" class="small">单份授权 → 单一活状态机 / One grant, one owner</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">进入可发号的 ACTIVE 状态前，要确认授权窗已经提交，并且当前相对时间位于 [L,H) 内。一份授权只能由一个活进程中的一份状态机使用，不能复制快照后交给多个进程。</span><span class="lang-en">Enter ACTIVE only after confirmed commit and a timestamp inside [L,H). Exactly one live state machine consumes a grant; cloning snapshots is forbidden.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s3t d3s3d">
-          <title id="d3s3t">Keep ownership off the per-ID path</title>
-          <desc id="d3s3d">Worker 7 uses a committed timestamp window. Registry persists generation and exclusive upper bound H; restart reserves a disjoint window and never replays the old grant.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">WORKER LIFECYCLE · committed time windows</text>
-          <rect x="140" y="125" width="140" height="70" rx="12" class="box"/><text x="210" y="157" text-anchor="middle" class="label">START</text><text x="210" y="176" text-anchor="middle" class="sub">do not mint yet</text>
-          <rect x="440" y="125" width="200" height="70" rx="12" class="box"/><text x="540" y="157" text-anchor="middle" class="label">Generator 1</text><text x="540" y="176" text-anchor="middle" class="sub">ACTIVE · worker 7</text>
-          <path d="M280 160 L430 160" class="wire"/><polygon points="440,160 430,165 430,155" class="head"/><text x="360" y="148" text-anchor="middle" class="tiny">admit only after checks</text>
-          <g class="is-new">
-            <path d="M730 125 V190 A70 12 0 0 0 870 190 V125" class="store"/><ellipse cx="800" cy="125" rx="70" ry="12" class="store"/><text x="800" y="167.5" text-anchor="middle" class="label">Registry</text><text x="800" y="185.5" text-anchor="middle" class="sub">generation + H</text>
-            <path d="M215 125 L215 73 Q215 65 223 65 L792 65 Q800 65 800 73 L800 103" class="wire"/><polygon points="800,113 795,103 805,103" class="head"/><text x="505" y="56" text-anchor="middle" class="tiny">reserve fresh window</text><path d="M790 113.1 L790 98 Q790 90 782 90 L248 90 Q240 90 240 98 L240 115" class="wire reply"/><polygon points="240,125 235,115 245,115" class="head reply"/><text x="505" y="106" text-anchor="middle" class="tiny">grant [L, H) + generation</text><path d="M640 151 L720 151" class="wire"/><polygon points="730,151 720,156 720,146" class="head"/><text x="683" y="139" text-anchor="middle" class="tiny">extend</text><path d="M730 171 L650 171" class="wire reply"/><polygon points="640,171 650,166 650,176" class="head reply"/><text x="683" y="191" text-anchor="middle" class="tiny">new H</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">续窗先校验代次，再安装新上界</span><span class="lang-en">Extend the grant, not the sequence</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 785 804" style="--drawing-width:785" class="board" role="img" aria-labelledby="d3s3t d3s3d">
+            <title id="d3s3t">续窗先校验代次，再安装新上界 / Extend the grant, not the sequence</title>
+            <desc id="d3s3d">Registry 持久化 generation 和 H；新窗确认提交后才可用。续窗同时检查代次和旧 H，并在原状态机更新上界，不重置 last 或 seq。 Registry durably grants a window on commit. Extension checks the generation and expected H; the same state machine installs the committed H without resetting last or seq.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d3s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d3s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">Registry 持久保存进程代次 generation 和时间窗上界 H。续窗时先校验代次，再提交更大的 H，最后由原状态机安装新上界；上次发号时间 last 和序列 sequence 都要保留。</span><span class="lang-en">Registry durably records generation and H. Extension checks generation, commits a larger H, then installs it in the same state machine without resetting last or sequence.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s4t d3s4d">
-          <title id="d3s4t">Halt when the authorized window ends</title>
-          <desc id="d3s4d">Worker 7 uses a committed timestamp window. Registry persists generation and exclusive upper bound H; restart reserves a disjoint window and never replays the old grant.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">WORKER LIFECYCLE · committed time windows</text>
-          <rect x="140" y="125" width="140" height="70" rx="12" class="box"/><text x="210" y="157" text-anchor="middle" class="label">START</text><text x="210" y="176" text-anchor="middle" class="sub">do not mint yet</text>
-          <rect x="440" y="125" width="200" height="70" rx="12" class="box"/><text x="540" y="157" text-anchor="middle" class="label">Generator 1</text><text x="540" y="176" text-anchor="middle" class="sub">ACTIVE · worker 7</text>
-          <path d="M280 160 L430 160" class="wire"/><polygon points="440,160 430,165 430,155" class="head"/><text x="360" y="148" text-anchor="middle" class="tiny">admit only after checks</text>
-          <path d="M730 125 V190 A70 12 0 0 0 870 190 V125" class="store"/><ellipse cx="800" cy="125" rx="70" ry="12" class="store"/><text x="800" y="167.5" text-anchor="middle" class="label">Registry</text><text x="800" y="185.5" text-anchor="middle" class="sub">generation + H</text>
-          <path d="M215 125 L215 73 Q215 65 223 65 L792 65 Q800 65 800 73 L800 103" class="wire"/><polygon points="800,113 795,103 805,103" class="head"/><text x="505" y="56" text-anchor="middle" class="tiny">reserve fresh window</text><path d="M790 113.1 L790 98 Q790 90 782 90 L248 90 Q240 90 240 98 L240 115" class="wire reply"/><polygon points="240,125 235,115 245,115" class="head reply"/><text x="505" y="106" text-anchor="middle" class="tiny">grant [L, H) + generation</text><path d="M640 151 L720 151" class="wire"/><polygon points="730,151 720,156 720,146" class="head"/><text x="683" y="139" text-anchor="middle" class="tiny">extend</text><path d="M730 171 L650 171" class="wire reply"/><polygon points="640,171 650,166 650,176" class="head reply"/><text x="683" y="191" text-anchor="middle" class="tiny">new H</text>
-          <g class="is-new">
-            <rect x="440" y="270" width="200" height="70" rx="12" class="box bad"/><text x="540" y="302" text-anchor="middle" class="label">HALTED</text><text x="540" y="321" text-anchor="middle" class="sub">no new IDs</text>
-            <path d="M540 195 L540 260" class="wire fail"/><polygon points="540,270 535,260 545,260" class="head fail"/><text x="563" y="235" class="tiny">window ended / fault</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">断网不撤销旧窗，H 仍是硬边界</span><span class="lang-en">An unavailable registry does not erase the boundary</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 730 320" style="--drawing-width:730" class="board id-chart" role="img" aria-labelledby="d3s4t d3s4d">
+            <title id="d3s4t">断网不撤销旧窗，H 仍是硬边界 / An unavailable registry does not erase the boundary</title>
+            <desc id="d3s4d">不能续窗时，旧状态机可用已提交的 [1000,1030)，到 H 或发生时钟故障即停发；停发不撤回已经计算的 ID。 Without an extension the owner may use [1000,1030), but must halt at H or on a clock fault. A previously computed ID may still return late.</desc>
+            <rect x="28" y="22" width="172" height="47" rx="5" class="aux"/>
+            <text x="114" y="52" class="small" text-anchor="middle">worker = 7</text>
+            <text x="222" y="52">无法续窗 / Registry unreachable</text>
+            <text x="28" y="109" class="meta">相对时间 / t (ms)</text>
+            <path d="M185 137 H699" class="guide"/>
+            <path d="M210 132 v10" class="guide"/><text x="210" y="121" class="small" text-anchor="middle">1000</text>
+            <path d="M440 132 v10" class="guide"/><text x="440" y="121" class="small" text-anchor="middle">1030</text>
+            <path d="M670 132 v10" class="guide"/><text x="670" y="121" class="small" text-anchor="middle">1060</text>
+            <text x="28" y="187" class="small">旧代 / Owner</text>
+            <rect x="210" y="159" width="230" height="42" rx="0" class="aux"/>
+            <text x="325.0" y="187" class="small" text-anchor="middle">[1000, 1030)</text>
+            <circle cx="210" cy="180" r="6" class="closed"/>
+            <circle cx="440" cy="180" r="6" class="open"/>
+            <path d="M440 148 V218" class="limit"/>
+            <rect x="454" y="159" width="221" height="42" rx="5" class="fault"/><text x="564.5" y="187.0" class="small" text-anchor="middle">H：停发 / HALTED</text>
+            <text x="28" y="255" class="small">窗内仍可发号 / Use committed window before H</text>
+            <text x="28" y="288" class="meta">时钟故障也须停发；旧回执可能迟到 / Clock faults halt; old replies may arrive late</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">断网后无法续窗，生成器只能继续使用已有授权；时间到达 H 或出现时钟故障时，就停止后续发号调用。此前已算出、却延迟返回的 ID 仍属于旧窗，停发规则不意味着旧进程已经被物理终止。</span><span class="lang-en">Without Registry access, no extension is possible: halt new calls at H or on a clock fault. A delayed old ID still belongs to its old window; this does not physically terminate the process.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d3s5t d3s5d">
-          <title id="d3s5t">Restart burns the old grant</title>
-          <desc id="d3s5d">Worker 7 uses a committed timestamp window. Registry persists generation and exclusive upper bound H; restart reserves a disjoint window and never replays the old grant.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">WORKER LIFECYCLE · committed time windows</text>
-          <rect x="140" y="125" width="140" height="70" rx="12" class="box"/><text x="210" y="157" text-anchor="middle" class="label">START</text><text x="210" y="176" text-anchor="middle" class="sub">do not mint yet</text>
-          <rect x="440" y="125" width="200" height="70" rx="12" class="box"/><text x="540" y="157" text-anchor="middle" class="label">Generator 1</text><text x="540" y="176" text-anchor="middle" class="sub">ACTIVE · worker 7</text>
-          <path d="M280 160 L430 160" class="wire"/><polygon points="440,160 430,165 430,155" class="head"/><text x="360" y="148" text-anchor="middle" class="tiny">admit only after checks</text>
-          <path d="M730 125 V190 A70 12 0 0 0 870 190 V125" class="store"/><ellipse cx="800" cy="125" rx="70" ry="12" class="store"/><text x="800" y="167.5" text-anchor="middle" class="label">Registry</text><text x="800" y="185.5" text-anchor="middle" class="sub">generation + H</text>
-          <path d="M215 125 L215 73 Q215 65 223 65 L792 65 Q800 65 800 73 L800 103" class="wire"/><polygon points="800,113 795,103 805,103" class="head"/><text x="505" y="56" text-anchor="middle" class="tiny">reserve fresh window</text><path d="M790 113.1 L790 98 Q790 90 782 90 L248 90 Q240 90 240 98 L240 115" class="wire reply"/><polygon points="240,125 235,115 245,115" class="head reply"/><text x="505" y="106" text-anchor="middle" class="tiny">grant [L, H) + generation</text><path d="M640 151 L720 151" class="wire"/><polygon points="730,151 720,156 720,146" class="head"/><text x="683" y="139" text-anchor="middle" class="tiny">extend</text><path d="M730 171 L650 171" class="wire reply"/><polygon points="640,171 650,166 650,176" class="head reply"/><text x="683" y="191" text-anchor="middle" class="tiny">new H</text>
-          <rect x="440" y="270" width="200" height="70" rx="12" class="box bad"/><text x="540" y="302" text-anchor="middle" class="label">HALTED</text><text x="540" y="321" text-anchor="middle" class="sub">no new IDs</text>
-          <path d="M540 195 L540 260" class="wire fail"/><polygon points="540,270 535,260 545,260" class="head fail"/><text x="563" y="235" class="tiny">window ended / fault</text>
-          <g class="is-new">
-            <rect x="140" y="270" width="180" height="70" rx="12" class="box"/><text x="230" y="302" text-anchor="middle" class="label">RECOVERY</text><text x="230" y="321" text-anchor="middle" class="sub">discard old grant</text>
-            <path d="M440 305 L330 305" class="wire fail"/><polygon points="320,305 330,300 330,310" class="head fail"/><text x="380" y="291" text-anchor="middle" class="tiny">new boot</text>
-            <path d="M230 270 L230 205" class="wire"/><polygon points="230,195 235,205 225,205" class="head"/><text x="253" y="240" class="tiny">reserve anew</text>
-            <text x="665" y="270" class="tiny">H = durable exclusive upper bound</text><text x="665" y="291" class="tiny">new window starts at or above old H</text><text x="665" y="312" class="tiny">old window is never granted again</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">新进程烧掉旧授权，从不重放</span><span class="lang-en">Restart never replays the old grant</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 730 350" style="--drawing-width:730" class="board id-chart" role="img" aria-labelledby="d3s5t d3s5d">
+            <title id="d3s5t">新进程烧掉旧授权，从不重放 / Restart never replays the old grant</title>
+            <desc id="d3s5d">旧代为 worker 7 使用 [1000,1030)，新代首次发号不早于 1030，且只在 [1030,1060) 内。迟到返回的旧 ID 仍属于旧窗。 Worker 7’s old generation uses [1000,1030); its replacement waits for 1030 and only uses [1030,1060). A delayed old ID remains inside the old grant.</desc>
+            <rect x="28" y="22" width="172" height="47" rx="5" class="aux"/>
+            <text x="114" y="52" class="small" text-anchor="middle">worker = 7</text>
+            <text x="222" y="52">重启 → 新代次 / Fresh boot → new generation</text>
+            <text x="28" y="109" class="meta">相对时间 / t (ms)</text>
+            <path d="M185 137 H699" class="guide"/>
+            <path d="M210 132 v10" class="guide"/><text x="210" y="121" class="small" text-anchor="middle">1000</text>
+            <path d="M440 132 v10" class="guide"/><text x="440" y="121" class="small" text-anchor="middle">1030</text>
+            <path d="M670 132 v10" class="guide"/><text x="670" y="121" class="small" text-anchor="middle">1060</text>
+            <text x="28" y="187" class="small">旧代 / Owner</text>
+            <rect x="210" y="159" width="230" height="42" rx="0" class="aux"/>
+            <text x="325.0" y="187" class="small" text-anchor="middle">[1000, 1030)</text>
+            <circle cx="210" cy="180" r="6" class="closed"/>
+            <circle cx="440" cy="180" r="6" class="open"/>
+            <text x="28" y="250" class="small">新代 / New owner</text>
+            <rect x="440" y="222" width="230" height="42" rx="0" class="active"/>
+            <text x="555.0" y="250" class="small inverse" text-anchor="middle">[1030, 1060)</text>
+            <circle cx="440" cy="243" r="6" class="closed"/>
+            <circle cx="670" cy="243" r="6" class="open"/>
+            <path d="M440 147 V213" class="limit"/>
+            <text x="28" y="301" class="metric">L(new) ≥ H(old)</text>
+            <text x="290" y="301" class="small">旧窗不再授权 / Never regrant the old window</text>
+            <text x="28" y="332" class="meta">旧 ID 可迟到；新代等待 now ≥ 1030 / Late old reply; new owner waits for 1030</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">进程重启后，一律领取不相交的新窗，要求新下界 L 不小于旧上界 H，并等到 now≥L 才发号。旧授权全部弃用，不能恢复旧窗后把 seq 清零。代次校验阻止旧进程续窗，不相交的窗口则避免新旧 ID 重复。</span><span class="lang-en">A restart always reserves a disjoint new window with L≥old H, then waits for now≥L. Burn the old grant; never replay it with a reset sequence. Generation blocks stale extensions and disjoint windows separate old/new IDs.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>只说“租约 30 秒，重启后读取 H”，协议还不完整：租约到期时，暂停的旧进程可能尚未停止；如果只偶尔保存 last，也会遗漏上次保存之后已经发出的时间戳。本章采用<strong>不可回收的时间窗</strong>，授出后不再重新分配。Registry 为每个 worker 保存一行 <code>(generation, high_exclusive)</code>。新进程领取 [L,H)，其中 L 不小于历史 H；只有 H 可靠提交后，进程才能使用这个窗口。H 是<strong>排他上界</strong>，即窗口不包含 H，并不表示最后一个已发号的毫秒。</p><p>下面的伪代码通过权威数据库同一行上的事务锁，保证领取和续窗的原子性。并发操作由 FOR UPDATE 串行处理；generation 一旦变更，旧进程就不能再续窗。已确认的记录必须在所有允许的故障切换后仍然保留，因此不能把丢失高水位的异步副本提升为主库。</p><p>实例崩溃后，要<strong>领取新窗并弃用旧窗</strong>。如果授权响应的结果不确定，也要弃用这次结果，重新领取，不能按旧 request_id 找回授权后重置序列。每份已提交的授权结果，只允许一个活进程接受一次；复制虚拟机内存或生成器对象都会破坏这个前提。</p></div><div class="lang-en"><p>“Thirty-second lease, read H on restart” is not a protocol: expiry cannot stop a paused process, and occasional last snapshots miss issued timestamps. This design uses <strong>non-reclaimable time windows</strong>. Registry stores one <code>(generation, high_exclusive)</code> row per worker. A new process receives [L,H), with L≥historical H, and consumes only after H durably commits. H is an <strong>exclusive upper bound</strong>, not the last issued millisecond.</p><p>The pseudocode serializes claims/extensions using a transaction row lock at the authoritative database. Generation changes reject old extensions. Every permitted failover must preserve confirmed records; a stale asynchronous replica is unsafe. On restart, <strong>reserve a fresh window and discard the old grant</strong>. Burn ambiguous responses too; never replay an old request ID into reset sequence state. Each committed result is accepted once by one live process; VM-memory or generator cloning is forbidden.</p></div></div>
@@ -362,97 +399,143 @@ COMMIT
 </section>
 
 <section><h2><span class="lang-zh">本地发号：回拨时保留序列，耗尽后等待新毫秒</span><span class="lang-en">Implementation: preserve sequence on rollback, wait after exhaustion</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s1t d4s1d">
-          <title id="d4s1t">Detect before modifying state</title>
-          <desc id="d4s1d">Sample time feeds Compare; Compare computes delta from last minus now before modifying issuing state.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">CLOCK ROLLBACK · state transitions, not network hops</text>
-            <rect x="140" y="170" width="170" height="70" rx="12" class="box"/><text x="225" y="202" text-anchor="middle" class="label">Sample time</text><text x="225" y="221" text-anchor="middle" class="sub">read now; last=1000</text>
-            <rect x="430" y="170" width="170" height="70" rx="12" class="box"/><text x="515" y="202" text-anchor="middle" class="label">Compare</text><text x="515" y="221" text-anchor="middle" class="sub">delta = last - now</text>
-            <path d="M310 205 L420 205" class="wire"/><polygon points="430,205 420,210 420,200" class="head"/><text x="370" y="192" text-anchor="middle" class="tiny">check first</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">先比较墙钟，不改 last 或 seq</span><span class="lang-en">Compare before changing state</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 826 258" style="--drawing-width:826" class="board id-chart" role="img" aria-labelledby="d4s1t d4s1d">
+            <title id="d4s1t">先比较墙钟，不改 last 或 seq / Compare before changing state</title>
+            <desc id="d4s1d">last=1000、seq=42，采样 now=998，回拨量为 2 ms。先保留已发状态，不重置序列。 With last=1000 and seq=42, a sample of 998 is a 2 ms rollback. Preserve the issued state before choosing a branch.</desc>
+            <text x="28" y="34" class="meta">受保护状态 / Issued state</text>
+            <text x="28" y="72" class="metric">last = 1000     seq = 42</text>
+            <text x="800" y="72" class="meta" text-anchor="end">worker 7</text>
+            <path d="M28 94 H798" class="rule"/>
+            <text x="28" y="137" class="meta">采样 / Sample</text>
+            <text x="28" y="178" class="metric">now = 998</text>
+            <text x="310" y="137" class="meta">先比较 / Compare before update</text>
+            <text x="310" y="178" class="metric">Δ = last − now = 2 ms</text>
+            <path d="M28 199 H798" class="rule"/>
+            <text x="28" y="235" class="small">此时仍是 (1000, 42) / Keep (1000, 42); no ID yet</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">生成器先比较时间，再更新状态。假设 last = 1000、seq = 42，墙钟回到 998，此时 delta = 2 ms。如果直接把 last 改成 998 并重置序列，就会重新使用历史时间片。</span><span class="lang-en">Compare before updating. Assume last = 1000, sequence = 42, and now = 998: delta = 2 ms. Replacing last with 998 and resetting sequence reuses an old time slice.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s2t d4s2d">
-          <title id="d4s2t">Separate equal time from advanced time</title>
-          <desc id="d4s2d">Compare transitions to MINT for now at or above last; equal time increments sequence, advanced time resets it.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">CLOCK ROLLBACK · state transitions, not network hops</text>
-          <rect x="140" y="170" width="170" height="70" rx="12" class="box"/><text x="225" y="202" text-anchor="middle" class="label">Sample time</text><text x="225" y="221" text-anchor="middle" class="sub">read now; last=1000</text>
-          <rect x="430" y="170" width="170" height="70" rx="12" class="box"/><text x="515" y="202" text-anchor="middle" class="label">Compare</text><text x="515" y="221" text-anchor="middle" class="sub">delta = last - now</text>
-          <path d="M310 205 L420 205" class="wire"/><polygon points="430,205 420,210 420,200" class="head"/><text x="370" y="192" text-anchor="middle" class="tiny">check first</text>
-          <g class="is-new">
-            <rect x="750" y="95" width="150" height="65" rx="12" class="box"/><text x="825" y="124.5" text-anchor="middle" class="label">MINT</text><text x="825" y="143.5" text-anchor="middle" class="sub">after sequence check</text>
-            <path d="M600 186 L652 186 Q660 186 660 178 L660 136 Q660 128 668 128 L740 128" class="wire"/><polygon points="750,128 740,133 740,123" class="head"/><text x="678" y="114" class="tiny">now &gt;= last</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">相等时递增，严格变大才归零</span><span class="lang-en">Equality increments; a later time resets</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 826 318" style="--drawing-width:826" class="board id-chart" role="img" aria-labelledby="d4s2t d4s2d">
+            <title id="d4s2t">相等时递增，严格变大才归零 / Equality increments; a later time resets</title>
+            <desc id="d4s2d">窗口内，now&gt;last 时 seq 归零；now=last 且 seq&lt;4095 时加一；等于 last 且序列已满时等待严格更新的时间戳。 Inside the grant, later time resets seq; equality increments unless seq is 4095. A full slice waits for a strictly later timestamp.</desc>
+            <text x="28" y="35" class="meta">授权窗内 / Inside [L, H)</text>
+            <text x="798" y="35" class="meta" text-anchor="end">Δ = last − now</text>
+            <path d="M28 55 H798" class="rule"/>
+            <text x="28" y="85" class="meta">条件 / Guard</text>
+            <text x="330" y="85" class="meta">决策 / Action</text>
+            <text x="496" y="85" class="meta">受保护状态 / Local state</text>
+            <text x="30" y="133" class="small">now &gt; last</text>
+            <rect x="329" y="106" width="149" height="39" rx="5" class="active"/><text x="403.5" y="132.5" class="small inverse" text-anchor="middle">发号 / MINT</text>
+            <text x="496" y="133" class="small">seq ← 0</text>
+            <text x="30" y="184" class="small">now = last  ·  seq &lt; 4095</text>
+            <rect x="329" y="157" width="149" height="39" rx="5" class="active"/><text x="403.5" y="183.5" class="small inverse" text-anchor="middle">发号 / MINT</text>
+            <text x="496" y="184" class="small">seq ← seq + 1</text>
+            <text x="30" y="235" class="small">now = last  ·  seq = 4095</text>
+            <rect x="329" y="208" width="149" height="39" rx="5" class="held"/><text x="403.5" y="234.5" class="small" text-anchor="middle">等待 / WAIT</text>
+            <text x="496" y="235" class="small">需 now &gt; last / strictly later</text>
+            <path d="M28 258 H798" class="rule"/>
+            <text x="28" y="293" class="meta">4,096 个槽位：0 … 4095 / 4,096 slots in one worker-ms</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">正常情况下，只有 now > last 才重置序列；now = last 时继续加 1。同一毫秒内的 4,096 个槽位用完后，即使没有时钟回拨，也必须等到 now > last 才能继续发号。</span><span class="lang-en">The normal exit resets sequence only for now > last and increments for equality. If all 4,096 slots are used, wait for now > last even without rollback.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s3t d4s3d">
-          <title id="d4s3t">A small rollback waits and rechecks</title>
-          <desc id="d4s3d">Compare transitions to WAIT for a positive delta of at most 5 ms; WAIT loops back to Compare after a bounded wait without resetting sequence.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">CLOCK ROLLBACK · state transitions, not network hops</text>
-          <rect x="140" y="170" width="170" height="70" rx="12" class="box"/><text x="225" y="202" text-anchor="middle" class="label">Sample time</text><text x="225" y="221" text-anchor="middle" class="sub">read now; last=1000</text>
-          <rect x="430" y="170" width="170" height="70" rx="12" class="box"/><text x="515" y="202" text-anchor="middle" class="label">Compare</text><text x="515" y="221" text-anchor="middle" class="sub">delta = last - now</text>
-          <path d="M310 205 L420 205" class="wire"/><polygon points="430,205 420,210 420,200" class="head"/><text x="370" y="192" text-anchor="middle" class="tiny">check first</text>
-          <rect x="750" y="95" width="150" height="65" rx="12" class="box"/><text x="825" y="124.5" text-anchor="middle" class="label">MINT</text><text x="825" y="143.5" text-anchor="middle" class="sub">after sequence check</text>
-          <path d="M600 186 L652 186 Q660 186 660 178 L660 136 Q660 128 668 128 L740 128" class="wire"/><polygon points="750,128 740,133 740,123" class="head"/><text x="678" y="114" class="tiny">now &gt;= last</text>
-          <g class="is-new">
-            <rect x="750" y="190" width="150" height="65" rx="12" class="box"/><text x="825" y="219.5" text-anchor="middle" class="label">WAIT</text><text x="825" y="238.5" text-anchor="middle" class="sub">budget &lt;= 5 ms</text>
-            <path d="M600 221 L740 221" class="wire"/><polygon points="750,221 740,226 740,216" class="head"/><text x="675" y="208" text-anchor="middle" class="tiny">0 &lt; delta &lt;= 5</text>
-            <path d="M900 222 L918 222 Q926 222 926 214 L926 73 Q926 65 918 65 L523 65 Q515 65 515 73 L515 160" class="wire"/><polygon points="515,170 510,160 520,160" class="head"/><text x="700" y="56" text-anchor="middle" class="tiny">after wait: recheck, keep sequence</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">小幅回拨：限时等待并重新采样</span><span class="lang-en">Small rollback: wait and sample again</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 826 372" style="--drawing-width:826" class="board id-chart" role="img" aria-labelledby="d4s3t d4s3d">
+            <title id="d4s3t">小幅回拨：限时等待并重新采样 / Small rollback: wait and sample again</title>
+            <desc id="d4s3d">当 0&lt;last−now≤5 ms 时，保留 last、seq，在单调时钟预算内重新采样、比较；sleep 本身不表示恢复。 For 0 &lt; last−now ≤ 5 ms, retain last and seq and resample within the monotonic wait budget. Sleeping is not a recovery test.</desc>
+            <text x="28" y="35" class="meta">授权窗内 / Inside [L, H)</text>
+            <text x="798" y="35" class="meta" text-anchor="end">Δ = last − now</text>
+            <path d="M28 55 H798" class="rule"/>
+            <text x="28" y="85" class="meta">条件 / Guard</text>
+            <text x="330" y="85" class="meta">决策 / Action</text>
+            <text x="496" y="85" class="meta">受保护状态 / Local state</text>
+            <text x="30" y="133" class="small">now &gt; last</text>
+            <rect x="329" y="106" width="149" height="39" rx="5" class="active"/><text x="403.5" y="132.5" class="small inverse" text-anchor="middle">发号 / MINT</text>
+            <text x="496" y="133" class="small">seq ← 0</text>
+            <text x="30" y="184" class="small">now = last  ·  seq &lt; 4095</text>
+            <rect x="329" y="157" width="149" height="39" rx="5" class="active"/><text x="403.5" y="183.5" class="small inverse" text-anchor="middle">发号 / MINT</text>
+            <text x="496" y="184" class="small">seq ← seq + 1</text>
+            <text x="30" y="235" class="small">now = last  ·  seq = 4095</text>
+            <rect x="329" y="208" width="149" height="39" rx="5" class="held"/><text x="403.5" y="234.5" class="small" text-anchor="middle">等待 / WAIT</text>
+            <text x="496" y="235" class="small">需 now &gt; last / strictly later</text>
+            <text x="30" y="286" class="small">0 &lt; Δ ≤ 5 ms</text>
+            <rect x="329" y="259" width="149" height="39" rx="5" class="held"/><text x="403.5" y="285.5" class="small" text-anchor="middle">等待 / WAIT</text>
+            <text x="496" y="286" class="small">重读、再比较 / Resample</text>
+            <path d="M28 309 H798" class="rule"/>
+            <text x="28" y="345" class="meta">等待不改 last 或 seq；单调预算 5 ms / Preserve state; 5 ms monotonic budget</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">对于小幅回拨，允许在限定时间内等待。5 ms 是本章设定的策略；等待后仍要回到 Compare，重新读取并比较时间。仅执行 sleep(2)，不能证明墙钟已经恢复。</span><span class="lang-en">Add bounded waiting for a small rollback. Five milliseconds is a chapter policy assumption. Re-read through Compare afterward; sleeping for 2 ms does not prove recovery.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s4t d4s4d">
-          <title id="d4s4t">Large rollback or timeout refuses</title>
-          <desc id="d4s4d">Compare transitions to HALTED for delta above 5 ms or an expired wait budget; HALTED refuses minting and alerts.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">CLOCK ROLLBACK · state transitions, not network hops</text>
-          <rect x="140" y="170" width="170" height="70" rx="12" class="box"/><text x="225" y="202" text-anchor="middle" class="label">Sample time</text><text x="225" y="221" text-anchor="middle" class="sub">read now; last=1000</text>
-          <rect x="430" y="170" width="170" height="70" rx="12" class="box"/><text x="515" y="202" text-anchor="middle" class="label">Compare</text><text x="515" y="221" text-anchor="middle" class="sub">delta = last - now</text>
-          <path d="M310 205 L420 205" class="wire"/><polygon points="430,205 420,210 420,200" class="head"/><text x="370" y="192" text-anchor="middle" class="tiny">check first</text>
-          <rect x="750" y="95" width="150" height="65" rx="12" class="box"/><text x="825" y="124.5" text-anchor="middle" class="label">MINT</text><text x="825" y="143.5" text-anchor="middle" class="sub">after sequence check</text>
-          <path d="M600 186 L652 186 Q660 186 660 178 L660 136 Q660 128 668 128 L740 128" class="wire"/><polygon points="750,128 740,133 740,123" class="head"/><text x="678" y="114" class="tiny">now &gt;= last</text>
-          <rect x="750" y="190" width="150" height="65" rx="12" class="box"/><text x="825" y="219.5" text-anchor="middle" class="label">WAIT</text><text x="825" y="238.5" text-anchor="middle" class="sub">budget &lt;= 5 ms</text>
-          <path d="M600 221 L740 221" class="wire"/><polygon points="750,221 740,226 740,216" class="head"/><text x="675" y="208" text-anchor="middle" class="tiny">0 &lt; delta &lt;= 5</text>
-          <path d="M900 222 L918 222 Q926 222 926 214 L926 73 Q926 65 918 65 L523 65 Q515 65 515 73 L515 160" class="wire"/><polygon points="515,170 510,160 520,160" class="head"/><text x="700" y="56" text-anchor="middle" class="tiny">after wait: recheck, keep sequence</text>
-          <g class="is-new">
-            <rect x="750" y="285" width="150" height="65" rx="12" class="box bad"/><text x="825" y="314.5" text-anchor="middle" class="label">HALTED</text><text x="825" y="333.5" text-anchor="middle" class="sub">refuse + alert</text>
-            <path d="M515 240 L515 310 Q515 318 523 318 L740 318" class="wire fail"/><polygon points="750,318 740,323 740,313" class="head fail"/><text x="625" y="306" text-anchor="middle" class="tiny">delta &gt; 5 or timeout</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">大幅回拨或等待超时就拒绝</span><span class="lang-en">Large rollback or timeout halts the owner</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 826 457" style="--drawing-width:826" class="board id-chart" role="img" aria-labelledby="d4s4t d4s4d">
+            <title id="d4s4t">大幅回拨或等待超时就拒绝 / Large rollback or timeout halts the owner</title>
+            <desc id="d4s4d">回拨超过 5 ms 或已等待并耗尽 5 ms 单调预算时，停发并告警，不推进 last、seq。均匀 10,000/s 在 5 ms 约到达 50 次。 A rollback over 5 ms or an exhausted 5 ms monotonic wait budget halts minting and raises an alert. At a uniform 10,000/s about 50 requests arrive in 5 ms.</desc>
+            <text x="28" y="35" class="meta">授权窗内 / Inside [L, H)</text>
+            <text x="798" y="35" class="meta" text-anchor="end">Δ = last − now</text>
+            <path d="M28 55 H798" class="rule"/>
+            <text x="28" y="85" class="meta">条件 / Guard</text>
+            <text x="330" y="85" class="meta">决策 / Action</text>
+            <text x="496" y="85" class="meta">受保护状态 / Local state</text>
+            <text x="30" y="133" class="small">Δ &gt; 5 ms  ·  或 / or  timeout</text>
+            <rect x="329" y="106" width="149" height="39" rx="5" class="fault"/><text x="403.5" y="132.5" class="small" text-anchor="middle">停发 / HALT</text>
+            <text x="496" y="133" class="small">拒绝并告警 / Refuse + alert</text>
+            <text x="30" y="184" class="small">now &gt; last</text>
+            <rect x="329" y="157" width="149" height="39" rx="5" class="active"/><text x="403.5" y="183.5" class="small inverse" text-anchor="middle">发号 / MINT</text>
+            <text x="496" y="184" class="small">seq ← 0</text>
+            <text x="30" y="235" class="small">now = last  ·  seq &lt; 4095</text>
+            <rect x="329" y="208" width="149" height="39" rx="5" class="active"/><text x="403.5" y="234.5" class="small inverse" text-anchor="middle">发号 / MINT</text>
+            <text x="496" y="235" class="small">seq ← seq + 1</text>
+            <text x="30" y="286" class="small">now = last  ·  seq = 4095</text>
+            <rect x="329" y="259" width="149" height="39" rx="5" class="held"/><text x="403.5" y="285.5" class="small" text-anchor="middle">等待 / WAIT</text>
+            <text x="496" y="286" class="small">需 now &gt; last / strictly later</text>
+            <text x="30" y="337" class="small">0 &lt; Δ ≤ 5 ms</text>
+            <rect x="329" y="310" width="149" height="39" rx="5" class="held"/><text x="403.5" y="336.5" class="small" text-anchor="middle">等待 / WAIT</text>
+            <text x="496" y="337" class="small">重读、再比较 / Resample</text>
+            <path d="M28 360 H798" class="rule"/>
+            <text x="28" y="396" class="meta">已等待且单调耗时 ≥ 5 ms：先拒绝，再谈发号 / Check timeout before minting</text>
+            <text x="28" y="432" class="metric">10,000/s × 0.005 s ≈ 50 arrivals</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">回拨幅度过大，或等待超时，都要停止发号。按每秒 1 万次请求均匀到达估算，5 ms 内约有 50 次请求到达，这只能帮助估算排队规模；无限等待不能算作高可用。</span><span class="lang-en">Halt on a large rollback or wait timeout. At an assumed uniform 10,000/s, 5 ms admits about 50 arrivals. This estimates queue size and does not make unlimited waiting highly available.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d4s5t d4s5d">
-          <title id="d4s5t">Prove the equality boundary</title>
-          <desc id="d4s5d">The diagram retains normal, bounded wait and halt branches; the example resumes at now=1000 with sequence=43, never sequence=0.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">CLOCK ROLLBACK · state transitions, not network hops</text>
-          <rect x="140" y="170" width="170" height="70" rx="12" class="box"/><text x="225" y="202" text-anchor="middle" class="label">Sample time</text><text x="225" y="221" text-anchor="middle" class="sub">read now; last=1000</text>
-          <rect x="430" y="170" width="170" height="70" rx="12" class="box"/><text x="515" y="202" text-anchor="middle" class="label">Compare</text><text x="515" y="221" text-anchor="middle" class="sub">delta = last - now</text>
-          <path d="M310 205 L420 205" class="wire"/><polygon points="430,205 420,210 420,200" class="head"/><text x="370" y="192" text-anchor="middle" class="tiny">check first</text>
-          <rect x="750" y="95" width="150" height="65" rx="12" class="box"/><text x="825" y="124.5" text-anchor="middle" class="label">MINT</text><text x="825" y="143.5" text-anchor="middle" class="sub">after sequence check</text>
-          <path d="M600 186 L652 186 Q660 186 660 178 L660 136 Q660 128 668 128 L740 128" class="wire"/><polygon points="750,128 740,133 740,123" class="head"/><text x="678" y="114" class="tiny">now &gt;= last</text>
-          <rect x="750" y="190" width="150" height="65" rx="12" class="box"/><text x="825" y="219.5" text-anchor="middle" class="label">WAIT</text><text x="825" y="238.5" text-anchor="middle" class="sub">budget &lt;= 5 ms</text>
-          <path d="M600 221 L740 221" class="wire"/><polygon points="750,221 740,226 740,216" class="head"/><text x="675" y="208" text-anchor="middle" class="tiny">0 &lt; delta &lt;= 5</text>
-          <path d="M900 222 L918 222 Q926 222 926 214 L926 73 Q926 65 918 65 L523 65 Q515 65 515 73 L515 160" class="wire"/><polygon points="515,170 510,160 520,160" class="head"/><text x="700" y="56" text-anchor="middle" class="tiny">after wait: recheck, keep sequence</text>
-          <rect x="750" y="285" width="150" height="65" rx="12" class="box bad"/><text x="825" y="314.5" text-anchor="middle" class="label">HALTED</text><text x="825" y="333.5" text-anchor="middle" class="sub">refuse + alert</text>
-          <path d="M515 240 L515 310 Q515 318 523 318 L740 318" class="wire fail"/><polygon points="750,318 740,323 740,313" class="head fail"/><text x="625" y="306" text-anchor="middle" class="tiny">delta &gt; 5 or timeout</text>
-          <g class="is-new">
-            <text x="150" y="286" class="tiny">Example: last=1000, sequence=42; now=998</text><text x="150" y="309" class="tiny">Wait until now &gt;= 1000; at 1000 use sequence=43</text><text x="150" y="359" class="clock">Never reset sequence to 0 at the same timestamp</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">恢复到 1000 时，下一序列是 43</span><span class="lang-en">Back at 1000, the next sequence is 43</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 826 312" style="--drawing-width:826" class="board id-chart" role="img" aria-labelledby="d4s5t d4s5d">
+            <title id="d4s5t">恢复到 1000 时，下一序列是 43 / Back at 1000, the next sequence is 43</title>
+            <desc id="d4s5d">同一窗内且预算未超时，从 (1000,42) 遇到 998，等待后看到 1000；因时间相等，发出 (1000,43)，不是 (1000,0)。 Inside the grant and within budget, (1000,42) sees 998, waits, and samples 1000. Equality emits (1000,43), never (1000,0).</desc>
+            <text x="28" y="38" class="meta">窗内且仍有等待预算 / Inside the grant, within budget</text>
+            <path d="M28 58 H798" class="rule"/>
+            <text x="28" y="101" class="meta">墙钟 / now</text>
+            <text x="28" y="157" class="meta">动作 / state</text>
+            <text x="28" y="213" class="meta">(last, seq)</text>
+            <text x="255" y="101" class="metric" text-anchor="middle">1000</text>
+            <text x="476" y="101" class="metric" text-anchor="middle">998</text>
+            <text x="685" y="101" class="metric" text-anchor="middle">1000</text>
+            <rect x="177" y="125" width="156" height="47" rx="5" class="aux"/><text x="255.0" y="155.5" class="small" text-anchor="middle">上次 / Issued</text>
+            <rect x="396" y="125" width="160" height="47" rx="5" class="held"/><text x="476.0" y="155.5" class="small" text-anchor="middle">等待 / WAIT</text>
+            <rect x="604" y="125" width="162" height="47" rx="5" class="active"/><text x="685.0" y="155.5" class="small inverse" text-anchor="middle">发号 / MINT</text>
+            <path d="M334 150 h48 m-8 -6 l8 6 -8 6 M557 150 h40 m-8 -6 l8 6 -8 6" class="guide"/>
+            <text x="255" y="213" class="metric" text-anchor="middle">(1000, 42)</text>
+            <text x="476" y="213" class="metric" text-anchor="middle">(1000, 42)</text>
+            <text x="685" y="213" class="metric" text-anchor="middle">(1000, 43)</text>
+            <path d="M28 240 H798" class="rule"/>
+            <text x="28" y="280" class="small">相等 ≠ 新毫秒 / Equality is not a new slice:  42 + 1, not 0</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">完整图强调恢复时的边界：墙钟回到 1000 时，下一个序列必须是 seq = 43，不能重置为 0。如果改用逻辑时间，仍要处理重启水位和序列耗尽；增加一位并不能直接证明方案正确。</span><span class="lang-en">At recovery to 1000 the next sequence must be 43, not 0. A logical-time variant still needs restart watermarks and exhaustion rules; adding one bit is not a proof of safety.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>下面是 <a href="../examples/ch07/IdExample.java">可运行 Java 17 示例</a> 的核心方法，不依赖外部库。构造器要求传入已确认提交、且只绑定单一实例的 Window，并校验 worker 与 1≤L&lt;H≤2^41。这个例子<strong>不实现 Registry</strong>，只使用一个固定时间窗；续窗协议仅在前面的伪代码中说明。</p><p>Clock.millis() 返回相对于统一 epoch 的毫秒时间，nanos() 用于进程内的单调计时，pause() 只让出执行机会，之后仍须重新读时钟。测试会注入可控时钟；部署时应分别接入墙钟与 System.nanoTime，不能用墙钟计算等待预算。</p></div><div class="lang-en"><p>This is the core method from the dependency-free <a href="../examples/ch07/IdExample.java">runnable Java17 example</a>. Construction requires a committed, single-instance Window and validates worker plus 1≤L&lt;H≤2^41; it <strong>does not implement Registry</strong> and consumes one fixed window; extension is only specified in the earlier pseudocode. Clock.millis() is relative to the shared epoch, nanos() measures monotonic local elapsed time, and pause() merely yields before re-reading. Tests inject a controlled clock. Deployment adapters use wall time and System.nanoTime separately; wall time must not measure the wait budget.</p></div></div>
@@ -491,142 +574,108 @@ COMMIT
 </section>
 
 <section><h2><span class="lang-zh">号段：提交后才能发号，库存决定故障时能撑多久</span><span class="lang-en">Segments: reserve durably, then consume; inventory bounds outages</span></h2>
-<figure class="deck">
+<figure class="deck d2-deck">
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s1t d5s1d">
-          <title id="d5s1t">Consume a range already reserved</title>
-          <desc id="d5s1d">Client calls App 1; App 1 consumes Current range in memory and returns ID to Client. The current range was durably reserved earlier.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <g class="is-new">
-            <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SEGMENT IDs · reservation is done by App 1</text>
-            <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-            <rect x="210" y="155" width="150" height="80" rx="12" class="box"/><text x="285" y="192" text-anchor="middle" class="label">App 1</text><text x="285" y="211" text-anchor="middle" class="sub">segment allocator</text>
-            <rect x="472" y="112" width="160" height="65" rx="8" class="cache"/><rect x="465" y="105" width="160" height="65" rx="8" class="cache"/><text x="545" y="134.5" text-anchor="middle" class="label">Current range</text><text x="545" y="153.5" text-anchor="middle" class="sub">[1000, 2000)</text>
-            <path d="M70 186 L200 186" class="wire"/><polygon points="210,186 200,191 200,181" class="head"/><text x="140" y="176" text-anchor="middle" class="tiny">nextId()</text>
-            <path d="M360 177 L402 177 Q410 177 410 169 L410 139 Q410 131 418 131 L455 131" class="wire"/><polygon points="465,131 455,136 455,126" class="head"/><path d="M465 151 L438 151 Q430 151 430 159 L430 189 Q430 197 422 197 L370 197" class="wire reply"/><polygon points="360,197 370,192 370,202" class="head reply"/><text x="392" y="216" class="tiny">1001</text>
-            <path d="M210 204 L80 204" class="wire reply"/><polygon points="70,204 80,199 80,209" class="head reply"/><text x="140" y="224" text-anchor="middle" class="tiny">ID</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">从当前已提交号段本地取号</span><span class="lang-en">Mint from a committed current range</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 741 561" style="--drawing-width:741" class="board" role="img" aria-labelledby="d5s1t d5s1d">
+            <title id="d5s1t">从当前已提交号段本地取号 / Mint from a committed current range</title>
+            <desc id="d5s1d">客户端经 App 1 调用本地当前段 [1000,2000)，本例号码 1001 经 App 1 返回。每段 1,000 个、总峰值 10,000/s，对应长期约 10 次领段/s。 App 1 consumes its local, committed [1000,2000) range and returns 1001 to the client. At 1,000 IDs per range and 10,000 IDs/s fleet-wide, reservations average about 10/s.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d5s1.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d5s1.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">先从已经领到的当前号段发号，结果沿 Current range → App 1 → Client 返回。若每段有 1,000 个号码，即 step = 1,000，总峰值为每秒 1 万次，长期平均每秒约需领段 10 次。</span><span class="lang-en">Consume a previously reserved range; Current range returns through App 1 to Client. With step = 1,000 and total peak = 10,000/s, sustained reservations average about 10/s.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s2t d5s2d">
-          <title id="d5s2t">Prefetch a disjoint range</title>
-          <desc id="d5s2d">App 1 triggers Next range prefetch; App 1 reserves at Primary transactionally, receives the committed range, then installs it into Next range. Current range continues local replies through App 1.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SEGMENT IDs · reservation is done by App 1</text>
-          <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-          <rect x="210" y="155" width="150" height="80" rx="12" class="box"/><text x="285" y="192" text-anchor="middle" class="label">App 1</text><text x="285" y="211" text-anchor="middle" class="sub">segment allocator</text>
-          <rect x="472" y="112" width="160" height="65" rx="8" class="cache"/><rect x="465" y="105" width="160" height="65" rx="8" class="cache"/><text x="545" y="134.5" text-anchor="middle" class="label">Current range</text><text x="545" y="153.5" text-anchor="middle" class="sub">[1000, 2000)</text>
-          <path d="M70 186 L200 186" class="wire"/><polygon points="210,186 200,191 200,181" class="head"/><text x="140" y="176" text-anchor="middle" class="tiny">nextId()</text>
-          <path d="M360 177 L402 177 Q410 177 410 169 L410 139 Q410 131 418 131 L455 131" class="wire"/><polygon points="465,131 455,136 455,126" class="head"/><path d="M465 151 L438 151 Q430 151 430 159 L430 189 Q430 197 422 197 L370 197" class="wire reply"/><polygon points="360,197 370,192 370,202" class="head reply"/><text x="392" y="216" class="tiny">1001</text>
-          <path d="M210 204 L80 204" class="wire reply"/><polygon points="70,204 80,199 80,209" class="head reply"/><text x="140" y="224" text-anchor="middle" class="tiny">ID</text>
-          <g class="is-new">
-            <rect x="472" y="267" width="160" height="65" rx="8" class="cache"/><rect x="465" y="260" width="160" height="65" rx="8" class="cache"/><text x="545" y="289.5" text-anchor="middle" class="label">Next range</text><text x="545" y="308.5" text-anchor="middle" class="sub">[3000, 4000)</text>
-            <path d="M755 180 V245 A65 12 0 0 0 885 245 V180" class="store"/><ellipse cx="820" cy="180" rx="65" ry="12" class="store"/><text x="820" y="222.5" text-anchor="middle" class="label">Primary</text><text x="820" y="240.5" text-anchor="middle" class="sub">segment ledger</text>
-            <path d="M285 235 L285 277 Q285 285 293 285 L455 285" class="wire async"/><polygon points="465,285 455,290 455,280" class="head async"/><text x="367" y="275" text-anchor="middle" class="tiny">install committed range</text><path d="M465 305 L268 305 Q260 305 260 297 L260 245" class="wire reply"/><polygon points="260,235 265,245 255,245" class="head reply"/><text x="360" y="324" text-anchor="middle" class="tiny">consume after switch</text>
-            <path d="M300 155 L300 83 Q300 75 308 75 L812 75 Q820 75 820 83 L820 158" class="wire"/><polygon points="820,168 815,158 825,158" class="head"/><text x="560" y="64" text-anchor="middle" class="tiny">App 1 reserves: TX high += 1000</text><path d="M755 205 L698 205 Q690 205 690 213 L690 237 Q690 245 682 245 L335 245 Q335 245 NaN NaN L335 245" class="wire reply"/><polygon points="335,235 340,245 330,245" class="head reply"/><text x="550" y="236" text-anchor="middle" class="tiny">commit: granted range</text>
-            <text x="640" y="123" class="tiny">10,000 / 1,000</text><text x="640" y="141" class="tiny">= 10 reservations/s</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">只有已确认的新号段才能安装</span><span class="lang-en">Install only a committed prefetch</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 900 580" style="--drawing-width:900" class="board" role="img" aria-labelledby="d5s2t d5s2d">
+            <title id="d5s2t">只有已确认的新号段才能安装 / Install only a committed prefetch</title>
+            <desc id="d5s2d">App 2 已领走 [2000,3000)；App 1 异步预取时，主库提交 high=4000 后才确认 [3000,4000)，App 1 再把该段放入下一缓冲区。 App 2 owns [2000,3000). App 1 prefetches asynchronously; it installs [3000,4000) in the next buffer only after Primary confirms the high-water commit.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d5s2.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d5s2.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">App 1 向主库 Primary 领取下一段，确认事务提交后，才把它放入 Next range。因为 App 2 已领走 [2000,3000)，这里预取的是 [3000,4000)。双缓冲机制可以隐藏领段延迟，不必让每个 ID 都同步等待一次领号事务。</span><span class="lang-en">App 1 reserves at Primary and installs only its committed reply into Next range. App 2 owns [2000,3000), so this prefetch is [3000,4000); two buffers hide reservation latency without adding a transaction per ID.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s3t d5s3d">
-          <title id="d5s3t">A failed refill leaves current inventory intact</title>
-          <desc id="d5s3d">Reservation routes are muted history; Primary returns a later refill failure to App 1, which marks refill unavailable at Next range. Previously committed inventory remains usable. Current range still returns IDs through App 1 to Client.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SEGMENT IDs · reservation is done by App 1</text>
-          <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-          <rect x="210" y="155" width="150" height="80" rx="12" class="box"/><text x="285" y="192" text-anchor="middle" class="label">App 1</text><text x="285" y="211" text-anchor="middle" class="sub">segment allocator</text>
-          <rect x="472" y="112" width="160" height="65" rx="8" class="cache"/><rect x="465" y="105" width="160" height="65" rx="8" class="cache"/><text x="545" y="134.5" text-anchor="middle" class="label">Current range</text><text x="545" y="153.5" text-anchor="middle" class="sub">[1000, 2000)</text>
-          <path d="M70 186 L200 186" class="wire"/><polygon points="210,186 200,191 200,181" class="head"/><text x="140" y="176" text-anchor="middle" class="tiny">nextId()</text>
-          <path d="M360 177 L402 177 Q410 177 410 169 L410 139 Q410 131 418 131 L455 131" class="wire"/><polygon points="465,131 455,136 455,126" class="head"/><path d="M465 151 L438 151 Q430 151 430 159 L430 189 Q430 197 422 197 L370 197" class="wire reply"/><polygon points="360,197 370,192 370,202" class="head reply"/><text x="392" y="216" class="tiny">1001</text>
-          <path d="M210 204 L80 204" class="wire reply"/><polygon points="70,204 80,199 80,209" class="head reply"/><text x="140" y="224" text-anchor="middle" class="tiny">ID</text>
-          <rect x="472" y="267" width="160" height="65" rx="8" class="cache"/><rect x="465" y="260" width="160" height="65" rx="8" class="cache"/><text x="545" y="289.5" text-anchor="middle" class="label">Next range</text><text x="545" y="308.5" text-anchor="middle" class="sub">[3000, 4000)</text>
-          <path d="M755 180 V245 A65 12 0 0 0 885 245 V180" class="store"/><ellipse cx="820" cy="180" rx="65" ry="12" class="store"/><text x="820" y="222.5" text-anchor="middle" class="label">Primary</text><text x="820" y="240.5" text-anchor="middle" class="sub">segment ledger</text>
-          <path d="M285 235 L285 277 Q285 285 293 285 L455 285" class="wire async muted"/><polygon points="465,285 455,290 455,280" class="head async muted"/><text x="367" y="275" text-anchor="middle" class="tiny">refill unavailable</text><path d="M465 305 L268 305 Q260 305 260 297 L260 245" class="wire reply muted"/><polygon points="260,235 265,245 255,245" class="head reply muted"/><text x="360" y="324" text-anchor="middle" class="tiny">consume after switch</text>
-          <path d="M300 155 L300 83 Q300 75 308 75 L812 75 Q820 75 820 83 L820 158" class="wire muted"/><polygon points="820,168 815,158 825,158" class="head muted"/><text x="560" y="64" text-anchor="middle" class="tiny">App 1 reserves: TX high += 1000</text><path d="M755 205 L698 205 Q690 205 690 213 L690 237 Q690 245 682 245 L335 245 Q335 245 NaN NaN L335 245" class="wire reply muted"/><polygon points="335,235 340,245 330,245" class="head reply muted"/><text x="550" y="236" text-anchor="middle" class="tiny"></text>
-          <text x="640" y="123" class="tiny">10,000 / 1,000</text><text x="640" y="141" class="tiny">= 10 reservations/s</text>
-          <g class="is-new">
-            <path d="M755 205 L698 205 Q690 205 690 213 L690 237 Q690 245 682 245 L335 245 Q335 245 NaN NaN L335 245" class="wire fail"/><polygon points="335,235 340,245 330,245" class="head fail"/><path d="M285 235 L285 277 Q285 285 293 285 L455 285" class="wire fail"/><polygon points="465,285 455,290 455,280" class="head fail"/><text x="550" y="236" text-anchor="middle" class="tiny">refill failed</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">后续补领失败，旧库存仍可使用</span><span class="lang-en">Failed refill leaves prior inventory intact</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 949 657" style="--drawing-width:949" class="board" role="img" aria-labelledby="d5s3t d5s3d">
+            <title id="d5s3t">后续补领失败，旧库存仍可使用 / Failed refill leaves prior inventory intact</title>
+            <desc id="d5s3d">后续补领失败经 Primary 返回 App 1；App 1 不向下一缓冲安装任何新段，也不丢弃已确认库存。当前段仍可本地发号。 A later refill fails from Primary to App 1. The next buffer installs nothing and preserves prior committed inventory; local minting can continue while inventory remains.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d5s3.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d5s3.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">这一帧展示后续补领失败：失败结果沿 Primary → App 1 → Next range 传递，当前段仍可继续发号。已确认的库存可以使用，但不能猜测新号段、重新发放旧段，或从陈旧副本恢复库存。</span><span class="lang-en">A later refill fails through Primary → App 1 → Next range. Committed inventory still works; while new inventory cannot be guessed, reissued, or restored from a stale replica.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s4t d5s4d">
-          <title id="d5s4t">Calculate the remaining failure window</title>
-          <desc id="d5s4d">The failed refill remains; committed current and next inventory can still serve requests. The diagram calculates a conditional survival bound from remaining inventory.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SEGMENT IDs · reservation is done by App 1</text>
-          <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-          <rect x="210" y="155" width="150" height="80" rx="12" class="box"/><text x="285" y="192" text-anchor="middle" class="label">App 1</text><text x="285" y="211" text-anchor="middle" class="sub">segment allocator</text>
-          <rect x="472" y="112" width="160" height="65" rx="8" class="cache"/><rect x="465" y="105" width="160" height="65" rx="8" class="cache"/><text x="545" y="134.5" text-anchor="middle" class="label">Current range</text><text x="545" y="153.5" text-anchor="middle" class="sub">[1000, 2000)</text>
-          <path d="M70 186 L200 186" class="wire"/><polygon points="210,186 200,191 200,181" class="head"/><text x="140" y="176" text-anchor="middle" class="tiny">nextId()</text>
-          <path d="M360 177 L402 177 Q410 177 410 169 L410 139 Q410 131 418 131 L455 131" class="wire"/><polygon points="465,131 455,136 455,126" class="head"/><path d="M465 151 L438 151 Q430 151 430 159 L430 189 Q430 197 422 197 L370 197" class="wire reply"/><polygon points="360,197 370,192 370,202" class="head reply"/><text x="392" y="216" class="tiny">1001</text>
-          <path d="M210 204 L80 204" class="wire reply"/><polygon points="70,204 80,199 80,209" class="head reply"/><text x="140" y="224" text-anchor="middle" class="tiny">ID</text>
-          <rect x="472" y="267" width="160" height="65" rx="8" class="cache"/><rect x="465" y="260" width="160" height="65" rx="8" class="cache"/><text x="545" y="289.5" text-anchor="middle" class="label">Next range</text><text x="545" y="308.5" text-anchor="middle" class="sub">[3000, 4000)</text>
-          <path d="M755 180 V245 A65 12 0 0 0 885 245 V180" class="store"/><ellipse cx="820" cy="180" rx="65" ry="12" class="store"/><text x="820" y="222.5" text-anchor="middle" class="label">Primary</text><text x="820" y="240.5" text-anchor="middle" class="sub">segment ledger</text>
-          <path d="M285 235 L285 277 Q285 285 293 285 L455 285" class="wire async muted"/><polygon points="465,285 455,290 455,280" class="head async muted"/><text x="367" y="275" text-anchor="middle" class="tiny">refill unavailable</text><path d="M465 305 L268 305 Q260 305 260 297 L260 245" class="wire reply muted"/><polygon points="260,235 265,245 255,245" class="head reply muted"/><text x="360" y="324" text-anchor="middle" class="tiny">consume after switch</text>
-          <path d="M300 155 L300 83 Q300 75 308 75 L812 75 Q820 75 820 83 L820 158" class="wire muted"/><polygon points="820,168 815,158 825,158" class="head muted"/><text x="560" y="64" text-anchor="middle" class="tiny">App 1 reserves: TX high += 1000</text><path d="M755 205 L698 205 Q690 205 690 213 L690 237 Q690 245 682 245 L335 245 Q335 245 NaN NaN L335 245" class="wire reply muted"/><polygon points="335,235 340,245 330,245" class="head reply muted"/><text x="550" y="236" text-anchor="middle" class="tiny"></text>
-          <text x="640" y="123" class="tiny">10,000 / 1,000</text><text x="640" y="141" class="tiny">= 10 reservations/s</text>
-          <path d="M755 205 L698 205 Q690 205 690 213 L690 237 Q690 245 682 245 L335 245 Q335 245 NaN NaN L335 245" class="wire fail"/><polygon points="335,235 340,245 330,245" class="head fail"/><path d="M285 235 L285 277 Q285 285 293 285 L455 285" class="wire fail"/><polygon points="465,285 455,290 455,280" class="head fail"/><text x="550" y="236" text-anchor="middle" class="tiny">refill failed</text>
-          <g class="is-new">
-            <text x="142" y="348" class="tiny">Earlier example: R=100, N=1000; q=5000/s</text><text x="142" y="366" class="tiny">survival &lt;= 1100 / 5000 = 0.22 s</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">故障窗口取决于已提交库存</span><span class="lang-en">Size the outage window from committed inventory</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 796 323" style="--drawing-width:796" class="board id-chart" role="img" aria-labelledby="d5s4t d5s4d">
+            <title id="d5s4t">故障窗口取决于已提交库存 / Size the outage window from committed inventory</title>
+            <desc id="d5s4d">本实例余 100 个，若下一段 1,000 个已经提交，则 5,000/s 时最多 0.22 秒；在途的段不计，仅为 0.02 秒。接管到 10,000/s 时 1,100 个只够 0.11 秒。 With 100 current and 1,000 confirmed prefetched IDs, 5,000/s lasts at most 0.22 s. An in-flight range counts as zero: 0.02 s. At 10,000/s the full 1,100 last 0.11 s.</desc>
+            <text x="28" y="36" class="meta">同一实例剩余可发的 ID / Committed IDs left</text>
+            <text x="592" y="36" class="meta">5,000 IDs/s</text>
+            <path d="M180 77 H552" class="guide"/>
+            <path d="M182 73 v9" class="guide"/><text x="182" y="66" class="meta" text-anchor="middle">0</text>
+            <path d="M214 73 v9" class="guide"/><text x="214" y="66" class="meta" text-anchor="middle">100</text>
+            <path d="M534 73 v9" class="guide"/><text x="534" y="66" class="meta" text-anchor="middle">1,100</text>
+            <text x="28" y="123" class="small">预取已提交</text>
+            <text x="28" y="146" class="meta">Committed</text>
+            <rect x="182" y="98" width="32" height="45" rx="0" class="sand"/>
+            <rect x="214" y="98" width="320" height="45" rx="0" class="aux"/>
+            <text x="374" y="127" class="small" text-anchor="middle">下一段 / Next · 1,000</text>
+            <text x="588" y="127" class="metric">≤ 0.22 s</text>
+            <text x="28" y="192" class="small">预取在途</text>
+            <text x="28" y="215" class="meta">In flight</text>
+            <rect x="182" y="168" width="32" height="45" rx="0" class="sand"/>
+            <text x="227" y="197" class="small">只计当前 100 / Only 100 count</text>
+            <text x="588" y="197" class="metric">≤ 0.02 s</text>
+            <path d="M28 238 H766" class="rule"/>
+            <text x="28" y="273" class="small">若接管全部流量 / At failover load</text>
+            <text x="28" y="306" class="metric">1,100 ÷ 10,000/s = 0.11 s</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">现在估算故障后能发号多久：若当前段剩余 100 个，另有已确认预取的 1,000 个，本实例以每秒 5,000 次发号，最多可维持 (100 + 1,000) ÷ 5,000 = 0.22 s。若预取尚未提交，就只能维持 0.02 s。</span><span class="lang-en">If 100 current IDs and 1,000 previously committed prefetched IDs remain at 5,000/s on this instance, survival is at most 0.22 s. Without a committed prefetch it is only 0.02 s.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s5t d5s5d">
-          <title id="d5s5t">Empty inventory fails through the handler</title>
-          <desc id="d5s5d">After committed ranges are exhausted, Current range sends failure to App 1; App 1 returns failure to Client. Old successful reply routes are muted history.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SEGMENT IDs · reservation is done by App 1</text>
-          <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-          <rect x="210" y="155" width="150" height="80" rx="12" class="box"/><text x="285" y="192" text-anchor="middle" class="label">App 1</text><text x="285" y="211" text-anchor="middle" class="sub">segment allocator</text>
-          <rect x="472" y="112" width="160" height="65" rx="8" class="cache"/><rect x="465" y="105" width="160" height="65" rx="8" class="cache"/><text x="545" y="134.5" text-anchor="middle" class="label">Current range</text><text x="545" y="153.5" text-anchor="middle" class="sub">[1000, 2000)</text>
-          <path d="M70 186 L200 186" class="wire"/><polygon points="210,186 200,191 200,181" class="head"/><text x="140" y="176" text-anchor="middle" class="tiny">nextId()</text>
-          <path d="M360 177 L402 177 Q410 177 410 169 L410 139 Q410 131 418 131 L455 131" class="wire"/><polygon points="465,131 455,136 455,126" class="head"/><path d="M465 151 L438 151 Q430 151 430 159 L430 189 Q430 197 422 197 L370 197" class="wire reply muted"/><polygon points="360,197 370,192 370,202" class="head reply muted"/><text x="392" y="216" class="tiny">empty</text>
-          <path d="M210 204 L80 204" class="wire reply muted"/><polygon points="70,204 80,199 80,209" class="head reply muted"/><text x="140" y="224" text-anchor="middle" class="tiny">unavailable</text>
-          <rect x="472" y="267" width="160" height="65" rx="8" class="cache"/><rect x="465" y="260" width="160" height="65" rx="8" class="cache"/><text x="545" y="289.5" text-anchor="middle" class="label">Next range</text><text x="545" y="308.5" text-anchor="middle" class="sub">[3000, 4000)</text>
-          <path d="M755 180 V245 A65 12 0 0 0 885 245 V180" class="store"/><ellipse cx="820" cy="180" rx="65" ry="12" class="store"/><text x="820" y="222.5" text-anchor="middle" class="label">Primary</text><text x="820" y="240.5" text-anchor="middle" class="sub">segment ledger</text>
-          <path d="M285 235 L285 277 Q285 285 293 285 L455 285" class="wire async muted"/><polygon points="465,285 455,290 455,280" class="head async muted"/><text x="367" y="275" text-anchor="middle" class="tiny">refill unavailable</text><path d="M465 305 L268 305 Q260 305 260 297 L260 245" class="wire reply muted"/><polygon points="260,235 265,245 255,245" class="head reply muted"/><text x="360" y="324" text-anchor="middle" class="tiny">consume after switch</text>
-          <path d="M300 155 L300 83 Q300 75 308 75 L812 75 Q820 75 820 83 L820 158" class="wire muted"/><polygon points="820,168 815,158 825,158" class="head muted"/><text x="560" y="64" text-anchor="middle" class="tiny">App 1 reserves: TX high += 1000</text><path d="M755 205 L698 205 Q690 205 690 213 L690 237 Q690 245 682 245 L335 245 Q335 245 NaN NaN L335 245" class="wire reply muted"/><polygon points="335,235 340,245 330,245" class="head reply muted"/><text x="550" y="236" text-anchor="middle" class="tiny"></text>
-          <text x="640" y="123" class="tiny">10,000 / 1,000</text><text x="640" y="141" class="tiny">= 10 reservations/s</text>
-          <path d="M755 205 L698 205 Q690 205 690 213 L690 237 Q690 245 682 245 L335 245 Q335 245 NaN NaN L335 245" class="wire fail"/><polygon points="335,235 340,245 330,245" class="head fail"/><path d="M285 235 L285 277 Q285 285 293 285 L455 285" class="wire fail"/><polygon points="465,285 455,290 455,280" class="head fail"/><text x="550" y="236" text-anchor="middle" class="tiny">refill failed</text>
-          <text x="142" y="348" class="tiny">Earlier example: R=100, N=1000; q=5000/s</text><text x="142" y="366" class="tiny">survival &lt;= 1100 / 5000 = 0.22 s</text>
-          <g class="is-new">
-            <path d="M465 151 L438 151 Q430 151 430 159 L430 189 Q430 197 422 197 L370 197" class="wire fail"/><polygon points="360,197 370,192 370,202" class="head fail"/><path d="M210 204 L80 204" class="wire fail"/><polygon points="70,204 80,199 80,209" class="head fail"/>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">已提交库存耗尽，失败沿调用链返回</span><span class="lang-en">Exhaustion returns an explicit failure</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 755 561" style="--drawing-width:755" class="board" role="img" aria-labelledby="d5s5t d5s5d">
+            <title id="d5s5t">已提交库存耗尽，失败沿调用链返回 / Exhaustion returns an explicit failure</title>
+            <desc id="d5s5d">当前段已空，没有已提交的下一段；拒绝结果经本地分配器和 App 1 返回客户端，不能退回高水位或复用旧段。 Current inventory is empty and no committed next range exists; the allocator and App 1 return failure to the client rather than recycling an old range.</desc>
+            <image class="paper" href="../assets/diagrams/ch07/d5s5.parchment.svg" width="100%" height="100%"/>
+            <image class="night" href="../assets/diagrams/ch07/d5s5.dracula.svg" width="100%" height="100%"/>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">库存耗尽后，失败结果沿 Current range → App 1 → Client 返回。双缓冲只能提供有限的库存；所有已确认号段用完后，必须明确失败，不能重新使用旧段。</span><span class="lang-en">After exhaustion, failure returns Current range → App 1 → Client. Buffering buys only bounded inventory; empty allocators fail rather than reuse previously reserved ranges.</span></figcaption>
       </div>
       <div class="slide">
-        <svg viewBox="0 0 960 420" class="board" role="img" aria-labelledby="d5s6t d5s6d">
-          <title id="d5s6t">Keep the global-order counterexample on the full diagram</title>
-          <desc id="d5s6d">The complete segment diagram retains reservation, refill failure and exhaustion paths; an annotation shows App 2 returning 2000 before App 1 later returns 1001.</desc>
-          <path d="M128 400 L144 400" class="wire"/><polygon points="154,400 144,405 144,395" class="head"/><text x="160" y="404" class="tiny">request</text><path d="M228.8 400 L244.8 400" class="wire reply"/><polygon points="254.8,400 244.8,405 244.8,395" class="head reply"/><text x="260.8" y="404" class="tiny">reply</text><path d="M316.8 400 L332.8 400" class="wire async"/><polygon points="342.8,400 332.8,405 332.8,395" class="head async"/><text x="348.8" y="404" class="tiny">async</text><path d="M404.8 400 L420.8 400" class="wire fail"/><polygon points="430.8,400 420.8,405 420.8,395" class="head fail"/><text x="436.8" y="404" class="tiny">failure / fallback</text>
-          <rect x="120" y="18" width="824" height="364" rx="18" class="boundary"/><text x="136" y="38" class="tiny">SEGMENT IDs · reservation is done by App 1</text>
-          <circle cx="44" cy="171" r="12" class="box"/><path d="M24 217 Q44 185 64 217" class="wire"/><text x="44" y="239" text-anchor="middle" class="label">Client</text>
-          <rect x="210" y="155" width="150" height="80" rx="12" class="box"/><text x="285" y="192" text-anchor="middle" class="label">App 1</text><text x="285" y="211" text-anchor="middle" class="sub">segment allocator</text>
-          <rect x="472" y="112" width="160" height="65" rx="8" class="cache"/><rect x="465" y="105" width="160" height="65" rx="8" class="cache"/><text x="545" y="134.5" text-anchor="middle" class="label">Current range</text><text x="545" y="153.5" text-anchor="middle" class="sub">[1000, 2000)</text>
-          <path d="M70 186 L200 186" class="wire"/><polygon points="210,186 200,191 200,181" class="head"/><text x="140" y="176" text-anchor="middle" class="tiny">nextId()</text>
-          <path d="M360 177 L402 177 Q410 177 410 169 L410 139 Q410 131 418 131 L455 131" class="wire"/><polygon points="465,131 455,136 455,126" class="head"/><path d="M465 151 L438 151 Q430 151 430 159 L430 189 Q430 197 422 197 L370 197" class="wire reply muted"/><polygon points="360,197 370,192 370,202" class="head reply muted"/><text x="392" y="216" class="tiny">empty</text>
-          <path d="M210 204 L80 204" class="wire reply muted"/><polygon points="70,204 80,199 80,209" class="head reply muted"/><text x="140" y="224" text-anchor="middle" class="tiny">unavailable</text>
-          <rect x="472" y="267" width="160" height="65" rx="8" class="cache"/><rect x="465" y="260" width="160" height="65" rx="8" class="cache"/><text x="545" y="289.5" text-anchor="middle" class="label">Next range</text><text x="545" y="308.5" text-anchor="middle" class="sub">[3000, 4000)</text>
-          <path d="M755 180 V245 A65 12 0 0 0 885 245 V180" class="store"/><ellipse cx="820" cy="180" rx="65" ry="12" class="store"/><text x="820" y="222.5" text-anchor="middle" class="label">Primary</text><text x="820" y="240.5" text-anchor="middle" class="sub">segment ledger</text>
-          <path d="M285 235 L285 277 Q285 285 293 285 L455 285" class="wire async muted"/><polygon points="465,285 455,290 455,280" class="head async muted"/><text x="367" y="275" text-anchor="middle" class="tiny">refill unavailable</text><path d="M465 305 L268 305 Q260 305 260 297 L260 245" class="wire reply muted"/><polygon points="260,235 265,245 255,245" class="head reply muted"/><text x="360" y="324" text-anchor="middle" class="tiny">consume after switch</text>
-          <path d="M300 155 L300 83 Q300 75 308 75 L812 75 Q820 75 820 83 L820 158" class="wire muted"/><polygon points="820,168 815,158 825,158" class="head muted"/><text x="560" y="64" text-anchor="middle" class="tiny">App 1 reserves: TX high += 1000</text><path d="M755 205 L698 205 Q690 205 690 213 L690 237 Q690 245 682 245 L335 245 Q335 245 NaN NaN L335 245" class="wire reply muted"/><polygon points="335,235 340,245 330,245" class="head reply muted"/><text x="550" y="236" text-anchor="middle" class="tiny"></text>
-          <text x="640" y="123" class="tiny">10,000 / 1,000</text><text x="640" y="141" class="tiny">= 10 reservations/s</text>
-          <path d="M755 205 L698 205 Q690 205 690 213 L690 237 Q690 245 682 245 L335 245 Q335 245 NaN NaN L335 245" class="wire fail"/><polygon points="335,235 340,245 330,245" class="head fail"/><path d="M285 235 L285 277 Q285 285 293 285 L455 285" class="wire fail"/><polygon points="465,285 455,290 455,280" class="head fail"/><text x="550" y="236" text-anchor="middle" class="tiny">refill failed</text>
-          <text x="142" y="348" class="tiny">Earlier example: R=100, N=1000; q=5000/s</text><text x="142" y="366" class="tiny">survival &lt;= 1100 / 5000 = 0.22 s</text>
-          <path d="M465 151 L438 151 Q430 151 430 159 L430 189 Q430 197 422 197 L370 197" class="wire fail"/><polygon points="360,197 370,192 370,202" class="head fail"/><path d="M210 204 L80 204" class="wire fail"/><polygon points="70,204 80,199 80,209" class="head fail"/>
-          <g class="is-new">
-            <rect x="685" y="337" width="230" height="20" rx="10" class="badge"/><text x="800" y="351" text-anchor="middle" class="badge-text">Example: 2000 before 1001</text>
-          </g>
-        </svg>
+        <p class="frame-title"><span class="lang-zh">段内递增，不代表全局按返回顺序递增</span><span class="lang-en">Range order is not response order</span></p>
+        <div class="plot">
+          <svg viewBox="0 0 804 369" style="--drawing-width:804" class="board id-chart" role="img" aria-labelledby="d5s6t d5s6d">
+            <title id="d5s6t">段内递增，不代表全局按返回顺序递增 / Range order is not response order</title>
+            <desc id="d5s6d">同一账本先后授予不相交的段；App 2 可先返回 2000，App 1 随后返回 1001。后续补领失败不改变已提交库存，耗尽时须拒绝。 A single ledger grants disjoint ranges. App 2 can return 2000 before App 1 returns 1001. Later refill failure preserves committed inventory; exhaustion must fail.</desc>
+            <text x="28" y="35" class="meta">主库依次确认的号段 / Committed grants in ledger order</text>
+            <rect x="28" y="57" width="246" height="46" rx="0" class="sand"/><text x="151.0" y="87.0" class="metric" text-anchor="middle">[1000, 2000)</text>
+            <rect x="274" y="57" width="246" height="46" rx="0" class="aux"/><text x="397.0" y="87.0" class="metric" text-anchor="middle">[2000, 3000)</text>
+            <rect x="520" y="57" width="246" height="46" rx="0" class="sand"/><text x="643.0" y="87.0" class="metric" text-anchor="middle">[3000, 4000)</text>
+            <text x="151" y="133" class="small" text-anchor="middle">App 1 · current</text>
+            <text x="397" y="133" class="small" text-anchor="middle">App 2 · current</text>
+            <text x="643" y="133" class="small" text-anchor="middle">App 1 · next</text>
+            <path d="M28 155 H770" class="rule"/>
+            <text x="28" y="189" class="meta">返回次序 / Response order</text>
+            <rect x="28" y="211" width="295" height="51" rx="5" class="aux"/><text x="175.5" y="243.5" class="metric" text-anchor="middle">①  App 2 → 2000</text>
+            <path d="M338 237 H411 m-10 -6 l10 6 -10 6" class="guide"/>
+            <rect x="428" y="211" width="338" height="51" rx="5" class="sand"/><text x="597.0" y="243.5" class="metric" text-anchor="middle">②  App 1 → 1001</text>
+            <path d="M28 285 H770" class="rule"/>
+            <text x="28" y="319" class="small">后续补领失败 / Refill fails:  不安装新段 / no new grant</text>
+            <text x="28" y="351" class="small">当前与预取库存均耗尽 / Both buffers empty:  拒绝发号 / refuse</text>
+          </svg>
+        </div>
         <figcaption><span class="lang-zh">完整图保留了跨实例的反例：App 2 先发出 2000，App 1 随后发出 1001，数值反而变小。一个号段内依次加 1，与跨实例全局严格递增，是两种不同要求；号段机制本身只保证前者。</span><span class="lang-en">Keep the counterexample: App 2 returns 2000 before App 1 returns 1001. Incrementing within a range and strict global ordering are different contracts; segments supply the first automatically.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>如果希望发号不依赖墙钟，可以改用数据库号段。账本中的 high 表示第一个尚未预留的 ID；把它从 1000 推进到 2000，就授予 [1000,2000)。下面的 PostgreSQL 17 教学事务通过同一行上的 UPDATE 排他地串行更新，再用 RETURNING 取得更新后的边界，因此相同 name 的并发事务不会领到同一段。<a href="#ref8">[8]</a> 不同 name 各自计数，只能保证各自域内唯一；要跨域唯一，就须共用一份账本，或把域标识编码进 ID。</p></div><div class="lang-en"><p>For clock-independent IDs, reserve database ranges. high is the first unreserved ID; advancing 1000→2000 grants [1000,2000). This PostgreSQL17 teaching transaction serializes UPDATE on one row and uses RETURNING for post-update bounds, so competing transactions for one name do not receive the same range. <a href="#ref8">[8]</a> Names have separate counters; cross-name uniqueness needs one shared ledger or an encoded domain.</p></div></div>
