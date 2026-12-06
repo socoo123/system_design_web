@@ -1,21 +1,32 @@
-# Validate schema, tenant, attempt and money before the Order transaction. CAS uses the local pending_pay v9, not Pay version 3.
-shape: sequence_diagram
+# The matching branch translates the public envelope; only Order can decide and commit its local outcome.
+direction: down
 style.fill: transparent
 classes: {
-  module: {width: 196; height: 74; style: {fill: "linear-gradient(90deg, #C9AD8152, #AE8D6A40)"; stroke: "#968371"; stroke-width: 2; border-radius: 8; font-size: 21; bold: true}}
+  stage: {style: {fill: "linear-gradient(90deg, #C9AD8152, #AE8D6A40)"; stroke: "#968371"; stroke-width: 2; border-radius: 8; font-size: 21; bold: true}}
+  gate: {shape: hexagon; style: {fill: "linear-gradient(90deg, #9F9CB74D, #8A879E3D)"; stroke: "#858396"; stroke-width: 2; font-size: 21; bold: true}}
   record: {style: {fill: "#3D6083"; stroke: "#819FBD"; font-color: "#FFFFFF"}}
-  aux: {style: {fill: "linear-gradient(90deg, #9F9CB74D, #8A879E3D)"; stroke: "#858396"}}
-  call: {style: {stroke: "#70828D"; stroke-width: 3; border-radius: 0; font-size: 19; italic: false}}
-  result: {style: {stroke: "#B16A42"; stroke-width: 3; stroke-dash: 4; border-radius: 0; font-size: 19; italic: false}}
-  event: {style: {stroke: "#AD7946"; stroke-width: 3; stroke-dash: 7; border-radius: 0; font-size: 19; italic: false}}
+  quiet: {style: {stroke: "#918990"}}
+  flow: {style: {stroke: "#70828D"; stroke-width: 3; border-radius: 0}}
+  focus: {style: {stroke: "#B16A42"}}
+  reject: {style: {stroke-dash: 5}}
 }
 
-broker: "消息总线\nBus" {class: [module; aux]}
-order_adapter: "订单适配层\nOrder adapter" {class: module}
-order_db: "订单库\nOrder store" {class: [module; record]}
+broker: "消息总线 · Bus\n投递的事件 · Delivered envelope" {class: stage}
+validate: "订单适配层 · Order adapter\nv1、来源、Pay 持久绑定有效？\nValid v1, source and\ndurable Pay binding?\n租户、尝试、支付/订单、\n金额/币种匹配？\nMatch tenant, attempt,\nPay/Order, amount and currency?" {class: gate}
+translate: "是 · Match\n转为订单命令 · Order command\ne17 · p9 / o42 · a9\nUSD 10999 分 / minor units" {class: stage}
+order: "按订单规则判断 · Apply Order rules\n订单库本地事务 · Order store TX\n仅本地 pending_pay v9 才更新\nCAS only on local pending_pay v9\n提交 inbox 与结论\nCommit inbox + decision" {class: [stage; record]}
+raw: "否 · Mismatch\n原报文、原因、处理身份\nRaw input, reason, identity" {class: [stage; quiet]}
+quarantine: "隔离存储 · Quarantine\n持久保存 · Persist\n不进入订单状态机\nNo Order state machine" {class: [stage; quiet]}
+durable: "持久提交已确认？\nDurable commit confirmed?" {class: gate}
+ack: "是 · Yes\n适配层向 Bus 发投递 ACK\nAdapter sends delivery ACK to Bus" {class: stage}
+retry: "否 · No\n不 ACK，保留重试\nNo ACK; retry remains possible" {class: stage}
 
-broker -> order_adapter: "Deliver v1: p9 / o42" {class: event}
-order_adapter -> order_db.try_accept: "Validated p9; CAS on v9" {class: call}
-order_db.try_accept -> order_adapter: "Inbox + decision committed" {class: result}
-order_adapter -> broker: "Delivery ACK" {class: result}
-order_db.try_accept.class: record
+broker -> validate: {class: flow}
+validate -> translate: {class: [flow; focus]}
+translate -> order: {class: [flow; focus]}
+order -> durable: {class: [flow; focus]}
+validate -> raw: {class: [flow; quiet; reject]}
+raw -> quarantine: {class: [flow; quiet; reject]}
+quarantine -> durable: {class: [flow; quiet; reject]}
+durable -> ack: {class: [flow; focus]}
+durable -> retry: {class: [flow; reject]}

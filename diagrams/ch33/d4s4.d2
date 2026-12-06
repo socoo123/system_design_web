@@ -1,25 +1,30 @@
-# 复查当前权限、版本与期限后，网关用 CAS 持久记录发出决定。
-shape: sequence_diagram
+# 权威行锁内复核并条件更新；确认本地发出事务提交后才发 RPC。
+direction: down
 style.fill: transparent
 classes: {
-  module: {width: 208; height: 80; style: {fill: "linear-gradient(90deg, #C9AD8152, #AE8D6A40)"; stroke: "#968371"; stroke-width: 2; border-radius: 8; font-size: 22; bold: true}}
-  app: {style: {fill: "#A44722"; stroke: "#C07850"; font-color: "#FFFFFF"}}
-  db: {style: {fill: "#3D6083"; stroke: "#819FBD"; font-color: "#FFFFFF"}}
-  req: {style: {stroke: "#70828D"; stroke-width: 3; border-radius: 0; font-size: 20; italic: false}}
-  ret: {style: {stroke: "#B16A42"; stroke-width: 3; stroke-dash: 4; border-radius: 0; font-size: 20; italic: false}}
+  stage: {style: {fill: transparent; stroke: "#968371"; stroke-width: 2; border-radius: 8; font-size: 20}}
+  gateway: {style: {fill: "#A44722"; stroke: "#C07850"; font-color: "#FFFFFF"}}
+  boundary: {style: {fill: transparent; stroke: "#819FBD"; stroke-width: 2; border-radius: 8; font-size: 20; bold: true}}
+  store: {style: {fill: "#3D6083"; stroke: "#819FBD"; font-color: "#FFFFFF"}}
+  branch: {style: {stroke: "#70828D"; stroke-width: 3; border-radius: 0; font-size: 18; italic: false}}
+  stop: {style: {stroke: "#B5564B"; stroke-dash: 5; stroke-width: 2}}
 }
 
-execdb: "执行库\nExecution DB" {class: [module; db]}
-gw: "工具网关\nTool GW" {class: [module; app]}
-ad: "协议适配器\nAdapter" {class: module}
-api: "业务接口\nTool API" {class: [module; app]}
+approved: "APPROVED\n已批准，尚未发出 / Approved, not sent" {class: stage; style.bold: true}
+tx: "执行库：同一发出事务\nExecution DB · One dispatch transaction" {
+  class: boundary
+  recheck: "锁定权威 intent 后由网关复核\nTool GW rechecks after locking the intent row\n身份、APPROVED、当前权限\nIdentity, APPROVED, current access\n工具、路由、策略仍匹配\nTool, route and policy match\n未取消，且按可信时钟未过期\nNot cancelled; unexpired by trusted clock" {class: [stage; gateway]}
+  blocked: "不发出\nDo not send" {class: [stage; stop]}
+  claim: "条件 CAS / Conditional CAS\nAPPROVED → DISPATCH_INTENT\n提交发出决定 / Commit dispatch intent" {class: [stage; store]}
 
-gw -> execdb.dispatch_tx: "复查通过后 CAS\nCAS dispatch intent" {class: req}
-execdb.dispatch_tx -> gw: "发出决定已提交\nDispatch committed" {class: ret}
-gw -> ad: "已批准的键、条件\nKey + condition" {class: req}
-ad -> api.if_match: "同一键＋If-Match v4\nSame key + v4" {class: req}
-api.if_match -> ad: "业务回执\nReceipt" {class: ret}
-ad -> gw: "已知结果\nKnown outcome" {class: ret}
+  recheck -> blocked: "任一不符\nAny fails" {class: [branch; stop]}
+  recheck -> claim: "全部通过\nAll pass" {class: branch}
+}
+readback: "按原业务键读回\nRead back by original key\n未确认不发出 / Hold until confirmed" {class: [stage; stop]}
+send: "工具网关 → Adapter → Tool API\n同一业务键 + If-Match v4\nSame business key + If-Match v4" {class: stage; style.bold: true}
+receipt: "业务回执 / Business receipt\nTool API → Adapter → Tool GW" {class: stage}
 
-execdb.dispatch_tx.class: db
-api.if_match.class: app
+approved -> tx: {class: branch}
+tx.claim -> readback: "提交未确认\nCommit unconfirmed" {class: [branch; stop]}
+tx.claim -> send: "提交已确认\nCommit confirmed" {class: branch}
+send -> receipt: {class: branch}

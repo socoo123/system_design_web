@@ -1,21 +1,32 @@
-# Unknown schemas or mismatched correlations do not reach the Order state machine. Persist the raw input and reason in quarantine before ACK.
-shape: sequence_diagram
+# Unknown or mismatched input bypasses the Order state machine; only a confirmed quarantine commit permits ACK.
+direction: down
 style.fill: transparent
 classes: {
-  module: {width: 196; height: 74; style: {fill: "linear-gradient(90deg, #C9AD8152, #AE8D6A40)"; stroke: "#968371"; stroke-width: 2; border-radius: 8; font-size: 21; bold: true}}
+  stage: {style: {fill: "linear-gradient(90deg, #C9AD8152, #AE8D6A40)"; stroke: "#968371"; stroke-width: 2; border-radius: 8; font-size: 21; bold: true}}
+  gate: {shape: hexagon; style: {fill: "linear-gradient(90deg, #9F9CB74D, #8A879E3D)"; stroke: "#858396"; stroke-width: 2; font-size: 21; bold: true}}
   record: {style: {fill: "#3D6083"; stroke: "#819FBD"; font-color: "#FFFFFF"}}
-  aux: {style: {fill: "linear-gradient(90deg, #9F9CB74D, #8A879E3D)"; stroke: "#858396"}}
-  result: {style: {stroke: "#B16A42"; stroke-width: 3; stroke-dash: 4; border-radius: 0; font-size: 19; italic: false}}
-  event: {style: {stroke: "#AD7946"; stroke-width: 3; stroke-dash: 7; border-radius: 0; font-size: 19; italic: false}}
-  fault: {style: {stroke: "#B45E50"; stroke-width: 3; stroke-dash: 2; border-radius: 0; font-size: 19; italic: false}}
+  quiet: {style: {stroke: "#918990"}}
+  flow: {style: {stroke: "#70828D"; stroke-width: 3; border-radius: 0}}
+  focus: {style: {stroke: "#B16A42"}}
+  reject: {style: {stroke-dash: 5}}
 }
 
-broker: "消息总线\nBus" {class: [module; aux]}
-order_adapter: "订单适配层\nOrder adapter" {class: module}
-quarantine: "隔离存储\nQuarantine" {class: [module; record]}
+broker: "消息总线 · Bus\n投递的事件 · Delivered envelope" {class: stage}
+validate: "订单适配层 · Order adapter\nv1、来源、Pay 持久绑定有效？\nValid v1, source and\ndurable Pay binding?\n租户、尝试、支付/订单、\n金额/币种匹配？\nMatch tenant, attempt,\nPay/Order, amount and currency?" {class: gate}
+translate: "是 · Match\n转为订单命令 · Order command\ne17 · p9 / o42 · a9\nUSD 10999 分 / minor units" {class: [stage; quiet]}
+order: "按订单规则判断 · Apply Order rules\n订单库本地事务 · Order store TX\n仅本地 pending_pay v9 才更新\nCAS only on local pending_pay v9\n提交 inbox 与结论\nCommit inbox + decision" {class: [stage; quiet]}
+raw: "否 · Mismatch\n原报文、原因、处理身份\nRaw input, reason, identity" {class: stage}
+quarantine: "隔离存储 · Quarantine\n持久保存 · Persist\n不进入订单状态机\nNo Order state machine" {class: [stage; record]}
+durable: "持久提交已确认？\nDurable commit confirmed?" {class: gate}
+ack: "是 · Yes\n适配层向 Bus 发投递 ACK\nAdapter sends delivery ACK to Bus" {class: stage}
+retry: "否 · No\n不 ACK，保留重试\nNo ACK; retry remains possible" {class: stage}
 
-broker -> order_adapter: "Deliver incompatible input" {class: event}
-order_adapter -> quarantine.hold_input: "Isolate raw event + reason" {class: fault}
-quarantine.hold_input -> order_adapter: "Durably held" {class: result}
-order_adapter -> broker: "ACK quarantined delivery" {class: result}
-quarantine.hold_input.class: record
+broker -> validate: {class: flow}
+validate -> translate: {class: [flow; quiet]}
+translate -> order: {class: [flow; quiet]}
+order -> durable: {class: [flow; quiet]}
+validate -> raw: {class: [flow; focus; reject]}
+raw -> quarantine: {class: [flow; focus; reject]}
+quarantine -> durable: {class: [flow; focus; reject]}
+durable -> ack: {class: [flow; focus]}
+durable -> retry: {class: [flow; reject]}

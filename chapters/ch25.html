@@ -653,7 +653,7 @@ CREATE INDEX run_expired ON run(lease_until) WHERE state = &#x27;running&#x27;;
 </details>
 </section>
 <section><h2><span class="lang-zh">延迟任务：持久保存截止时间，时间轮负责提醒</span><span class="lang-en">Delayed jobs: a wheel is a hint; the deadline is durable</span></h2>
-<div class="bilingual"><div class="lang-zh"><p>要在创建订单 30 分钟后关单，先持久保存绝对 UTC 截止时间 deadline=创建时刻+1,800 秒。如果利用到期索引分页轮询已经足够，就无需再加时间轮。第五组图中的时间索引 Timer index 可以丢失后重建；它提供的候选必须带有 job_id、版本和 deadline。调度器回到权威记录，核对 enabled、当前版本和到期条件后，才能进入 T1。旧槽或重复提示都不能直接调用业务处理器。</p></div><div class="lang-en"><p>Persist an absolute UTC deadline of creation time plus 1,800 s for a 30-minute close. Omit a timing wheel when indexed due polling is sufficient. Deck five’s Timer index is rebuildable; hints carry job_id, version and deadline, checked against authoritative enabled/version/due state before T1. Stale or duplicate hints cannot invoke the handler directly.</p></div></div>
+<div class="bilingual"><div class="lang-zh"><p>要在创建订单 30 分钟后关单，先持久保存绝对 UTC 截止时间 deadline=创建时刻+1,800 秒。如果利用到期索引分页轮询已经足够，就无需再加时间轮。第五组图中的时间索引 Timer index 可以丢失后重建；它提供的候选必须带有 job_id、版本和 deadline。提示只唤醒调度器。调度器在 T1 内按 job_id 锁定调度库的当前行，再核对四项条件：任务已启用，提示版本与当前版本一致，提示的 deadline 等于当前火点 next_run_at，且按数据库时间该火点已经到期。只有全部满足，才在同一事务中写入 ready 的 run。旧槽或重复提示都不能直接调用业务处理器。</p></div><div class="lang-en"><p>Persist an absolute UTC deadline of creation time plus 1,800 s for a 30-minute close. Omit a timing wheel when indexed due polling is sufficient. Deck five’s Timer index is rebuildable; hints carry job_id, version and deadline. A hint only wakes the scheduler. Inside T1, the scheduler locks the current Schedule DB row for job_id, then checks that the job is enabled, the hinted version matches the current version, the hinted deadline equals next_run_at, and next_run_at is due by the database clock. Only if all four checks pass does it write a ready run in that same transaction. Stale or duplicate hints cannot invoke the handler directly.</p></div></div>
 <figure class="deck d2-deck">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">先保存绝对截止时间</span><span class="lang-en">Persist an absolute deadline</span></p>
@@ -696,26 +696,26 @@ CREATE INDEX run_expired ON run(lease_until) WHERE state = &#x27;running&#x27;;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">候选唤醒之后，还要查什么？</span><span class="lang-en">What must a timer hint pass?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 786 587" class="board" style="--drawing-width:786" role="img" aria-labelledby="d5s3t d5s3d">
+          <svg viewBox="0 0 616 569" class="board" style="--drawing-width:616" role="img" aria-labelledby="d5s3t d5s3d">
             <title id="d5s3t">候选唤醒之后，还要查什么？ / What must a timer hint pass?</title>
-            <desc id="d5s3d">时间索引只异步发候选。调度器核对权威调度行的到期、版本和取消标记；合法时才提交 ready 行。 The timer asynchronously offers a candidate. The scheduler checks the authoritative deadline, version and cancellation flag; only an eligible occurrence becomes durable.</desc>
+            <desc id="d5s3d">时间轮只把 o7 的版本和截止时间异步提示给调度器 A。调度库当前行须已启用、版本和火点与提示一致、且按库时间已到期。全部满足才在 T1 提交 ready 的 r7；否则不生成 run，也不调用订单服务。 The wheel sends Scheduler A an asynchronous hint for o7 with its version and deadline. The current Schedule DB row must be enabled, match the hinted version and fire time, and be due by the database clock. Only then does T1 commit r7 as ready; otherwise there is no new run or Order API call.</desc>
             <image class="paper" href="../assets/diagrams/ch25/d5s3.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch25/d5s3.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">时间索引只提供候选。调度器仍要查询权威记录，检查到期条件、版本和取消标记，再生成持久的 run。这样，旧槽、重复唤醒和过期版本都无法绕过正常领取流程。</span><span class="lang-en">The index supplies candidates only. Due time, current version and cancellation are checked at the authoritative row before persisting a run, so stale slots and duplicate wake-ups cannot bypass claims.</span></figcaption>
+        <figcaption><span class="lang-zh">顺着虚线读：时间轮只提醒调度器看一眼 o7。沿「全部满足」分支，调度器才在 T1 中持久保存这次火点的 r7，之后仍须正常领取。提前唤醒、已取消或版本过期都不能触发执行；重复提示也不会多出一个 run。</span><span class="lang-en">The dashed arrow is a hint to inspect o7. Only the “All true” branch lets T1 persist r7 for this occurrence; a worker must still claim it. An early, cancelled or stale-version hint cannot trigger execution, and a duplicate hint cannot create a second run.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">到期也不能强行关单</span><span class="lang-en">Due is not permission to close</span></p>
         <div class="plot">
-          <svg viewBox="0 0 843 567" class="board" style="--drawing-width:843" role="img" aria-labelledby="d5s4t d5s4d">
+          <svg viewBox="0 0 719 476" class="board" style="--drawing-width:719" role="img" aria-labelledby="d5s4t d5s4d">
             <title id="d5s4t">到期也不能强行关单 / Due is not permission to close</title>
-            <desc id="d5s4d">执行器以 close:o7 调用订单服务，订单库按实际业务截止时间和当前状态作条件更新；已支付单据不关闭。 A worker submits close:o7 to Order API. The order store checks its business deadline and state. An already paid order is not closed.</desc>
+            <desc id="d5s4d">执行器 A 用 close:o7 调用订单服务。订单库 T2 锁定 o7，若尚无回执：已支付则保留原状态并提交 NOOP_TERMINAL 回执；未支付但尚早则返回 RETRY_AT(close_at)，不留回执；只有未支付且按订单库时间已到期才提交 CLOSED、回执和 Outbox 事件。 Worker A calls Order API with close:o7. T2 locks o7 in Order DB. With no prior receipt, PAID keeps its state and commits a NOOP_TERMINAL receipt. An early UNPAID order returns RETRY_AT(close_at) without a receipt. Only a due UNPAID order commits CLOSED, its receipt and the outbox event together.</desc>
             <image class="paper" href="../assets/diagrams/ch25/d5s4.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch25/d5s4.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">看一条已支付分支：调度器的唤醒不能决定订单状态。执行器使用 close:o7 调用订单服务；订单库锁定 o7，发现状态为 PAID，保存终态无需处理的回执，不关闭订单。</span><span class="lang-en">Follow the paid branch. A scheduler wake-up cannot decide order state. The worker calls Order API with close:o7; Order DB locks o7, finds PAID, and stores a terminal no-op receipt without closing the order.</span></figcaption>
+        <figcaption><span class="lang-zh">按行读订单库的判断。粗框是本例：即使已过 close_at，锁定的 o7 若为 PAID，订单服务也只提交 NOOP_TERMINAL 回执，不关单。只有 UNPAID 才按订单库时间区分尚早和到期；尚早不留终态回执，以免挡住到期后的重试。</span><span class="lang-en">Read one row at a time. The bold row is this example: even past close_at, a locked PAID order stays paid; Order API commits a NOOP_TERMINAL receipt. Only UNPAID needs the Order DB clock to distinguish early from due. An early attempt leaves no terminal receipt to block a later retry.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">重建未来，也要追扫过去</span><span class="lang-en">Rebuild future hints; scan the overdue</span></p>

@@ -130,14 +130,14 @@ egress B/s = peak B/s × [(RF − 1) + 2 groups] + replay + repair
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">两组独立读取同一份日志</span><span class="lang-en">Two groups read one retained log</span></p>
         <div class="plot">
-          <svg viewBox="0 0 912 895" class="board" style="--drawing-width:912" role="img" aria-labelledby="d1s5t d1s5d">
+          <svg viewBox="0 0 1090 330" class="board" style="--drawing-width:1090" role="img" aria-labelledby="d1s5t d1s5d">
             <title id="d1s5t">两组独立读取同一份日志 / Two groups read one retained log</title>
-            <desc id="d1s5d">Leader 确认追加后，Billing 与 Audit 各自发起 Fetch 并得到记录。留存策略回收旧段，读取本身不删除记录。 The leader acknowledges the append. Billing and Audit independently fetch retained records; segment retention, not a read, removes old data.</desc>
+            <desc id="d1s5d">三条请求线指向同一分区 Leader。生产者在 acks=all 后得到 base_offset；Billing 和 Audit 各按自己的位点 Fetch 已提交记录。读不删记录，七天留存策略仅回收符合条件的旧段。 Three requests converge on one partition leader. The producer gets a base_offset after acks=all; Billing and Audit fetch committed records at independent positions. Reads never delete records; seven-day retention removes eligible old segments.</desc>
             <image class="paper" href="../assets/diagrams/ch20/d1s5.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch20/d1s5.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">Billing 和 Audit 的 Fetch 互不依赖；图中上下位置不规定两组的读取先后。留存七天、三份副本共需 2.1504 TB 原始消息内容。清理针对符合策略的旧日志段，不是针对已读消息。</span><span class="lang-en">Billing and Audit fetch independently; their vertical order imposes no ordering between groups. Seven days at RF3 is 2.1504 TB of raw message bytes. Retention removes eligible old segments, not records a consumer has read.</span></figcaption>
+        <figcaption><span class="lang-zh">实线请求都到同一个 Leader；虚线返回生产者的 base_offset 或消费组拉取的记录。Billing 与 Audit 各用自己的位点，不必等另一组先读。七天、三份副本共需 2.1504 TB 原始消息内容；读取不删记录，留存策略才清理符合条件的旧段。</span><span class="lang-en">Solid requests reach one leader. Dashed replies return a base_offset to the producer or records to the fetching group. Billing and Audit use independent offsets. Seven days at RF3 is 2.1504 TB of raw message bytes. Reads leave records intact; retention removes eligible old segments.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>先沿完整图看一次写入，再看两组独立读取。</strong>生产者 SDK 缓存 Leader 元数据，按 key 选择分区，并把记录成批直接发送给 Leader。只有满足复制条件，Leader 才返回 offset。如果响应丢失，结果就是未知（UNKNOWN）：应保留 event_id，让同一个幂等生产者按协议重试原序列。应用重新调用 send，或重启后重新构造事件，并不会自动归入先前那次协议重试。<a href="#ref-2">[2]</a><a href="#ref-7">[7]</a></p><p>Billing 与 Audit 读取同一份日志，但分别保存 <code>(group,topic,partition) → committed_next</code>。处理完 41 后保存 42，表示下次从 42 恢复；读取本身不删除记录，因此增加一个消费组主要会增加读取出口流量。主动拉取有助于消费者控制取数速率，但仍要限制批次大小、在途工作量和下游调用。linger=5 ms 为批量发送留出少量等待时间；健康状态下写入 p99&lt;100 ms 仍是待验证的目标。<a href="#ref-1">[1]</a><a href="#ref-4">[4]</a></p><p>delete 留存策略按符合条件的旧日志段清理，七天不表示每条记录都精确在到期时删除。如果 Audit 需要从 20 读取，但日志起点已经是 41，本例配置 <code>auto.offset.reset=none</code> 会明确失败并告警。改成 latest 或 earliest 都不能找回已经删除的历史；增加分区也不会搬动已有日志段。<a href="#ref-3">[3]</a><a href="#ref-6">[6]</a><a href="#ref-10">[10]</a></p></div><div class="lang-en"><p><strong>Read the final frame’s two Fetch loops.</strong> Producer SDK caches leader metadata, selects a partition by key, and batches directly to Leader. The offset reply follows replication; a lost reply is UNKNOWN. Keep event_id and let the same idempotent producer retry its protocol sequence. A fresh application send or reconstructed event after restart is a different case. <a href="#ref-2">[2]</a><a href="#ref-7">[7]</a></p><p>Billing and Audit share logs but separately store <code>(group,topic,partition) → committed_next</code>. Processing 41 permits 42; reading does not delete. Another group adds read traffic. Pull still needs bounded batches, in-flight work, and downstream calls. Linger 5 ms trades some waiting for batching; healthy write p99&lt;100 ms remains a target. <a href="#ref-1">[1]</a><a href="#ref-4">[4]</a></p><p>Delete retention removes eligible old segments, not exact per-record expiry. If Audit needs 20 but log start is 41, <code>auto.offset.reset=none</code> fails and alerts. Neither latest nor earliest restores deleted history, and new partitions do not move old segments. <a href="#ref-3">[3]</a><a href="#ref-6">[6]</a><a href="#ref-10">[10]</a></p></div></div>
 </section>
@@ -147,27 +147,27 @@ egress B/s = peak B/s × [(RF − 1) + 2 groups] + replay + repair
 <figure class="deck d2-deck">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">先确定保序的业务键</span><span class="lang-en">Choose the business ordering key</span></p>
-        <div class="plot">
-          <svg viewBox="0 0 502 425" class="board" style="--drawing-width:502" role="img" aria-labelledby="d2s1t d2s1d">
+        <div class="plot ch20-route">
+          <svg viewBox="0 0 1169 256" class="board" style="--drawing-width:1169" role="img" aria-labelledby="d2s1t d2s1d">
             <title id="d2s1t">先确定保序的业务键 / Choose the business ordering key</title>
-            <desc id="d2s1d">生产者在自己的客户端 SDK 中使用 order_id 路由，不新增网络路由服务。 The producer supplies the order ID to its local SDK partitioner, not to a routing service.</desc>
+            <desc id="d2s1d">生产者进程框内，应用把订单键 order-9001 交给本地 SDK。分区器算 h(order_id) mod N，本例固定 N=48；分区 Leader 在进程外，不负责选区。 Inside the producer process the app passes order-9001 as its key to the local SDK. The SDK computes h(order_id) mod N with N fixed at 48; the partition leader outside the process does not choose the partition.</desc>
             <image class="paper" href="../assets/diagrams/ch20/d2s1.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch20/d2s1.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">分区函数由客户端 SDK 执行，不需要新增路由服务。要保留同一订单的顺序，就用 order_id 分区；48 个分区是并行能力的规划。若改用随机 UUID，就不能继续承诺订单内有序。</span><span class="lang-en">Partitioning is inside the client SDK, not a new routing service. Order events use order_id; 48 is a parallelism choice, and random UUIDs do not preserve order-level order.</span></figcaption>
+        <figcaption><span class="lang-zh">先看生产者进程框内：应用以 order_id 为键，本地 SDK 在规划好的 48 个分区里选区，不需要远程路由服务。若每条事件改用随机 UUID，同一订单就未必落进同一分区。</span><span class="lang-en">Start inside the producer boundary. The app keys events by order_id; its local SDK chooses among the 48 planned partitions without a routing service. A random UUID per event would not keep one order in one partition.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">固定分区数，同键归入 P7</span><span class="lang-en">A fixed count maps this key to P7</span></p>
-        <div class="plot">
-          <svg viewBox="0 0 680 560" class="board" style="--drawing-width:680" role="img" aria-labelledby="d2s2t d2s2d">
+        <div class="plot ch20-route">
+          <svg viewBox="0 0 1169 256" class="board" style="--drawing-width:1169" role="img" aria-labelledby="d2s2t d2s2d">
             <title id="d2s2t">固定分区数，同键归入 P7 / A fixed count maps this key to P7</title>
-            <desc id="d2s2d">示例哈希值 55 在 N=48 时映射到 P7。P7 的 Leader 确认后，SDK 把 offset 返回应用。 With illustrative hash 55 and N=48 the SDK sends to P7. Its leader acknowledges the append and the SDK returns the offset.</desc>
+            <desc id="d2s2d">沿同一进程边界，SDK 用示例哈希 55 算出 55 mod 48=7，再把记录直接发往 P7 Leader。虚线上的 offset 从 Leader 经 SDK 返回应用。 In the same producer process, the SDK maps illustrative hash 55 to 55 mod 48=7 and sends the record directly to the P7 leader. Dashed offset replies lead from the leader through the SDK to the app.</desc>
             <image class="paper" href="../assets/diagrams/ch20/d2s2.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch20/d2s2.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">假设示意哈希值 h=55，则 55 mod 48=7，事件进入 P7。P7 返回 offset，再由 SDK 返回调用方。这里的 55 只为演示取模，并非 Kafka 实际 murmur2 计算结果。</span><span class="lang-en">For illustrative hash h=55, 55 mod 48=7. P7 returns an offset through the SDK to the caller; this does not claim a measured Kafka murmur 2 value.</span></figcaption>
+        <figcaption><span class="lang-zh">假设 order-9001 的哈希值为 55：55 mod 48=7，同键事件都追加到 P7。实线是调用与 Produce；虚线把确认的 offset 从 P7 经 SDK 带回应用。55 是示例，不是 Kafka murmur2 的实测结果。</span><span class="lang-en">Suppose order-9001 hashes to 55: 55 mod 48=7, so events with that key go to P7. Solid arrows carry the call and Produce; dashed arrows carry the acknowledged offset back through the SDK. The hash is illustrative, not a Kafka murmur2 result.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">追加顺序与效果完成顺序</span><span class="lang-en">Append order versus completion order</span></p>
@@ -629,27 +629,36 @@ restart   # outcome UNKNOWN; initTransactions resolves it
 <figure class="deck d2-deck">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">稳态数据直接发给分区 Leader</span><span class="lang-en">Steady-state data goes directly to the leader</span></p>
-        <div class="plot">
-          <svg viewBox="0 0 438 372" class="board" style="--drawing-width:438" role="img" aria-labelledby="d6s1t d6s1d">
+        <div class="plot ch20-route">
+          <svg viewBox="0 0 976 466" class="board" style="--drawing-width:976" role="img" aria-labelledby="d6s1t d6s1d">
             <title id="d6s1t">稳态数据直接发给分区 Leader / Steady-state data goes directly to the leader</title>
-            <desc id="d6s1d">生产者直接向 Broker A 的 Leader 发起 Produce 并收确认。控制器不经手业务字节；本组只展开 RF=3 中的两台 broker。 The producer sends directly to broker A, the partition leader, and receives its acknowledgement. Controllers are not on the byte path. The walkthrough expands two brokers of RF3.</desc>
+            <desc id="d6s1d">上栏的业务记录直接从生产者进入 Broker A（Leader，epoch 9）的分区日志，追加确认原路返回。下栏的 KRaft 控制器不在这条线上；本组只展开 RF=3 中的两台 broker。 In the upper lane, records go straight from the producer to the partition log on Broker A (leader, epoch 9); the append acknowledgement returns to the producer. KRaft controllers in the lower lane are off this path. The deck expands two brokers of RF3.</desc>
             <image class="paper" href="../assets/diagrams/ch20/d6s1.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch20/d6s1.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">先看正常状态下的数据请求与确认：生产者直连 broker。RF=3 的集群在这组图中只展开两台 broker；控制器不在业务数据路径上，写入也不需要先经过集中转发器。</span><span class="lang-en">Keep the steady data request and acknowledgement. Two of the RF3 brokers are expanded; controllers are outside this byte path and there is no central forwarding tier.</span></figcaption>
+        <figcaption><span class="lang-zh">上栏是业务数据面：生产者直连 Broker A 的分区 Leader，由它返回追加确认；下栏的控制器不转发业务记录。本组只展开 RF=3 中的两台 broker。</span><span class="lang-en">In the upper data plane, the producer writes directly to the partition leader on Broker A and gets its append acknowledgement. Controllers in the lower lane do not forward records. The deck expands two of the RF3 brokers.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">控制器仲裁复制元数据，不复制业务日志</span><span class="lang-en">The controller quorum replicates metadata, not records</span></p>
-        <div class="plot">
-          <svg viewBox="0 0 725 560" class="board" style="--drawing-width:725" role="img" aria-labelledby="d6s2t d6s2d">
+        <div class="plot ch20-route">
+          <svg viewBox="0 0 976 466" class="board" style="--drawing-width:976" role="img" aria-labelledby="d6s2t d6s2d">
             <title id="d6s2t">控制器仲裁复制元数据，不复制业务日志 / The controller quorum replicates metadata, not records</title>
-            <desc id="d6s2d">Broker A 主动向 KRaft 仲裁拉取元数据。三台控制器需要两票；这个多数派和业务分区的 ISR 确认无关。 Broker A fetches metadata from the KRaft quorum. Two of three controller votes form a majority; they are not data-replica acknowledgements.</desc>
+            <desc id="d6s2d">写入路径不变；另一条线从 Broker A 的元数据缓存向 KRaft 发起 Fetch，只返回元数据。三台控制器用两票提交元数据，不确认分区业务记录，也不代替 ISR。 The write path is unchanged. On a separate path, Broker A fetches metadata from KRaft into its cache. Two of three controllers commit metadata, not partition records; their votes do not replace ISR acknowledgements.</desc>
             <image class="paper" href="../assets/diagrams/ch20/d6s2.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch20/d6s2.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">接入独立的 KRaft 仲裁后，broker 向它拉取元数据并收到返回。三个控制器需要两票形成多数派，可承受一台失效。这是元数据的多数派规则，与分区数据的 acks=all 不同，不能理解成任取两个数据副本。</span><span class="lang-en">Add a dedicated KRaft quorum and broker metadata Fetch/reply. Three controllers need two votes and tolerate one loss; this metadata majority is not the partition acks-all policy.</span></figcaption>
+        <figcaption><span class="lang-zh">下栏仍是同一个 Broker A，但这次它向 KRaft 发起 Fetch，取回的是元数据。三台控制器需要两票，可容忍一台失效；这个多数派只提交元数据，不能当作上栏业务日志的 acks=all，也不是任取两个数据副本。</span><span class="lang-en">The lower lane shows the same Broker A fetching metadata from KRaft. Two votes out of three tolerate one controller loss. That majority commits metadata only: it neither satisfies acks=all in the data plane nor means “any two data replicas.”</span></figcaption>
+        <script>
+          // Adjacent views of a route share coordinates; unrelated frames keep their own viewport.
+          document.currentScript.closest('article').addEventListener('scroll', ({ target }) => {
+            if (!target.matches?.('.slide.is-on > .ch20-route')) return;
+            for (const plot of target.closest('figure').querySelectorAll('.ch20-route')) {
+              if (plot !== target) plot.scrollLeft = target.scrollLeft;
+            }
+          }, true);
+        </script>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">谁拉业务副本，谁拉元数据？</span><span class="lang-en">Who fetches records, and who fetches metadata?</span></p>

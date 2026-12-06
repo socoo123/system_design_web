@@ -559,18 +559,18 @@ sweep(claim):  // separate, retryable Data protocol
         <figcaption><span class="lang-zh">外框是 AZ，每个内格属于独立机架。每个 AZ 同时带走两块；在这个放置方案下可承受一个完整 AZ 故障，不是两个。两个校验块容忍的是块损失数。</span><span class="lang-en">Outer frames are AZs; each inner tile occupies a separate rack. An AZ outage costs two fragments. This placement tolerates one entire AZ outage, not two: parity bounds lost fragments, not lost zones.</span></figcaption>
       </div>
       <div class="slide">
-        <p class="frame-title"><span class="lang-zh">坏块由 Data 发现，修复读四写一</span><span class="lang-en">Data detects B0 corruption and repairs from four</span></p>
+        <p class="frame-title"><span class="lang-zh">条带修复：读 B1–B4，在新位置写 B0</span><span class="lang-en">Stripe repair: read B1–B4, write B0 at a new location</span></p>
         <div class="plot">
-          <svg viewBox="0 0 951 786" class="board" style="--drawing-width:951" role="img" aria-labelledby="d4s5t d4s5d">
-            <title id="d4s5t">坏块由 Data 发现，修复读四写一 / Data detects B0 corruption and repairs from four</title>
-            <desc id="d4s5d">旧 B0 返回坏字节，由 Data 本地检出。Data 读同条带的 B1–B4，验证、解码并封锁旧节点后后台写新位置，等待持久确认；B5 未使用。 Old B0 returns corrupt bytes, detected locally at Data. Data verifies B1–B4, decodes, fences the old node and writes a replacement in the background, awaiting durability. B5 is unused.</desc>
+          <svg viewBox="0 0 848 512" class="board" style="--drawing-width:848" role="img" aria-labelledby="d4s5t d4s5d">
+            <title id="d4s5t">条带修复：读 B1–B4，在新位置写 B0 / Stripe repair: read B1–B4, write B0 at a new location</title>
+            <desc id="d4s5d">条带六格依次为损坏的 B0、修复输入 B1–B4、未读的 B5。Data 本地发现 B0 校验不符并封锁旧节点，核验同条带同代次的四个输入，解码得到 B0。Data 后台将 B0 写入新位置，收到新位置的持久化回执才算修复完成。 The stripe shows corrupt B0, repair inputs B1–B4, and unused B5. Data detects the B0 checksum mismatch locally, fences the old node, and decodes B0 from four verified fragments of the same stripe and generation. The background write goes to a new location; repair completes only when Data receives its durability acknowledgment.</desc>
             <image class="paper" href="../assets/diagrams/ch22/d4s5.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch22/d4s5.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">Data 拒绝 B0 的坏字节，从 B1–B4 验证并解码；B5 本次不用。灰紫虚线是封锁旧节点后的后台修复写，铜色虚线是替代位置的持久化确认。单缺块合计 1 TB 时约读 4 TB、写 1 TB。</span><span class="lang-en">Data rejects B0 locally and decodes verified B1–B4; B5 is not needed here. The violet dashed background write follows fencing, and the replacement returns the copper durability ack. A 1 TB single-fragment deficit reads about 4 TB and writes 1 TB.</span></figcaption>
+        <figcaption><span class="lang-zh">六格中，B0 校验失败，B1–B4 是四个修复输入，B5 不读。下方箭头分别是 Data 向新位置写 B0、新位置向 Data 确认已持久化。单缺块合计 1 TB 时约读 4 TB、写 1 TB。</span><span class="lang-en">Of the six fragments, B0 fails verification, B1–B4 supply the four inputs, and B5 is not read. Below, Data writes B0 to a new location; the return arrow confirms durability. A 1 TB single-fragment deficit reads about 4 TB and writes 1 TB.</span></figcaption>
       </div>
-    </figure><div class="bilingual"><div class="lang-zh"><p>前四帧的格子表示同一条带的等长块，不是完整副本。修复帧中，Data 本地检出 B0 校验不符，另取 B1–B4 解码，未使用的 B5 不在时序中。“读四写一”只描述这次修复，不是健康写入的路径数。</p></div><div class="lang-en"><p>The first four frames show equal-length fragments of one stripe, not full copies. In the repair sequence Data detects the B0 mismatch locally and decodes B1–B4; unused B5 is not a participant. “Read four, write one” describes this repair, not healthy-write fanout.</p></div></div>
+    </figure><div class="bilingual"><div class="lang-zh"><p>条带格子表示等长块，不是完整副本。末帧用虚线框保留 B5 的位置：它仍在条带中，但不参与本次解码。“读四写一”只描述这次修复，不是健康写入的路径数。</p></div><div class="lang-en"><p>Stripe cells represent equal-length fragments, not full copies. In the last frame the dashed B5 cell keeps its place in the stripe but contributes no input to this decode. “Read four, write one” describes this repair, not healthy-write fanout.</p></div></div>
 
 <h3><span class="lang-zh">编码与读取：六个块，保存四个块的信息量</span> <span class="lang-en">Walkthrough: six fragments holding four fragments of information</span></h3>
 <div class="bilingual"><div class="lang-zh"><p>本章的教学用 Reed–Solomon 码把一个条带 stripe 的内容分成 k=4 个等长数据块，再计算 m=2 个校验块，共得到六块。健康状态下，读取四个数据块就能拼回原内容。</p><p>理想 MDS 码允许从六块中任选四块解码，但这些块必须属于同一个 stripe 和代次，并通过可信校验。校验块不是完整对象副本；简单做两次 XOR 也不能证明任意丢两块都可恢复，实际编码矩阵和实现必须满足这项属性。</p></div><div class="lang-en"><p>Teaching Reed–Solomon splits a stripe into k=4 equal data fragments plus m=2 parity fragments. Healthy full reads fetch the four data fragments. An ideal MDS code decodes from any four of six, provided they share stripe/generation and trusted checksums. Parity is not a full copy; the actual code must implement the claimed property.</p></div></div>
@@ -589,16 +589,29 @@ sweep(claim):  // separate, retryable Data protocol
 <h2><span class="lang-zh">22.5 · 哈希便于点查，按前缀列举却要跨片</span> <span class="lang-en">22.5 · Hash lookups versus prefix LIST</span></h2>
 <figure class="deck d2-deck">
       <div class="slide">
-        <p class="frame-title"><span class="lang-zh">名字点查只访问一片</span><span class="lang-en">One name lookup, one shard</span></p>
+        <p class="frame-title"><span class="lang-zh">名字点查：只访问分片 1</span><span class="lang-en">Name lookup: only shard 1 is queried</span></p>
         <div class="plot">
-          <svg viewBox="0 0 681 468" class="board" style="--drawing-width:681" role="img" aria-labelledby="d5s1t d5s1d">
-            <title id="d5s1t">名字点查只访问一片 / One name lookup, one shard</title>
-            <desc id="d5s1d">客户端 GET 经 API；路由对 bucket_id 和原始 key 做哈希，只在选中分片鉴权并固定清单。该步骤不返回对象内容。 For GET, API hashes bucket_id and exact key bytes and asks only the selected authority to authorize and pin the manifest. This step does not itself deliver object bytes.</desc>
+          <svg viewBox="0 0 486 524" class="board" style="--drawing-width:486" role="img" aria-labelledby="d5s1t d5s1d">
+            <title id="d5s1t">名字点查：只访问分片 1 / Name lookup: only shard 1 is queried</title>
+            <desc id="d5s1d">客户端把 GET bucket/key 发给 Object API。API 对 bucket_id 和原始 key 字节做哈希，本例只向分片 1 查询；分片 1 鉴权、固定 manifest，并只把清单交回 API。客户端不接触分片，这一步不传对象字节。64 片中只画两片，分片 0 未被访问。 The client sends GET bucket/key to Object API. The API hashes bucket_id and the exact key bytes and queries only shard 1 in this example. Shard 1 authorizes the request, pins the manifest, and returns it only to the API. The client never contacts a shard; no object bytes travel on this lookup path. Two of 64 shards are shown; shard 0 is not queried.</desc>
             <image class="paper" href="../assets/diagrams/ch22/d5s1.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch22/d5s1.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">这里只展开名字解析，不把 manifest 当作给客户端的对象内容。10 亿条 1 KB current 行共 1 TB；分 64 片平均每片 15.625 GB。UUID 不能替代名字索引。</span><span class="lang-en">This is name resolution only; a manifest is not a GET payload. One billion 1 KB current rows total 1 TB, or 15.625 GB per shard across 64. A UUID does not replace a name index.</span></figcaption>
+        <figcaption><span class="lang-zh">客户端的 GET 先到 Object API。API 按完整名字选定分片 1，向它查询；分片鉴权后只把固定的 manifest 返回给 API，不向客户端发送清单或对象字节。分片 0 不参与。10 亿条 1 KB current 行共 1 TB；分 64 片平均每片 15.625 GB。UUID 不能替代名字索引。</span><span class="lang-en">The client sends its GET to Object API. The API uses the full name to select and query shard 1. After authorization, the shard returns the pinned manifest only to the API; it sends neither the manifest nor object bytes to the client. Shard 0 is not queried. One billion 1 KB current rows total 1 TB, or 15.625 GB per shard across 64. A UUID does not replace a name index.</span></figcaption>
+        <script>
+          document.addEventListener('DOMContentLoaded', () => {
+            // Preserve the observed fragment or shard when comparing either pair.
+            for (const pair of [['d4s4t', 'd4s5t'], ['d5s1t', 'd5s2t']]) {
+              const [a, b] = pair.map(id => document.getElementById(id).closest('.plot'));
+              a.closest('figure').addEventListener('scroll', ({target}) => {
+                if ((target === a || target === b) && target.parentElement.classList.contains('is-on')) {
+                  (target === a ? b : a).scrollLeft = target.scrollLeft;
+                }
+              }, true);
+            }
+          });
+        </script>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">相同前缀落在不同分片</span><span class="lang-en">A name prefix crosses hash shards</span></p>

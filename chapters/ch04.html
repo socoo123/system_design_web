@@ -59,7 +59,7 @@
 <tr><td><span class="lang-zh">A7 · 过期与时钟</span><span class="lang-en">A7 · Expiry and clock</span></td><td><span class="lang-zh">手算桶 TTL 为 120 秒，再加上时钟回拨后需追平的时间；不提前驱逐、不丢状态</span><span class="lang-en">Example TTL=120 s + rollback lag; no early eviction or state loss</span></td><td><span class="lang-zh">从空到满需 B/r=60 秒；回拨时保留原计时位置，向前跳时和切主另行处理</span><span class="lang-en">B/r=60 s; clamp rollback; handle clock jumps and failover separately</span></td></tr>
 <tr><td><span class="lang-zh">A8 · 对比演算</span><span class="lang-en">A8 · Comparison examples</span></td><td><span class="lang-zh">并发演示中补充量为 0；加权计数例使用 P=5、C=3、f=0.3</span><span class="lang-en">Race has zero refill; weighted example P=5, C=3, f=0.3</span></td><td><span class="lang-zh">故障例假设丢失 2 次扣减；全球额度例按 60/40 分配</span><span class="lang-en">Failure example loses 2 debits; global split is 60/40</span></td></tr></tbody></table><div class="bilingual"><div class="lang-zh"><p>先按十进制单位计算状态大小：1,000,000×200 B=200 MB，主状态加一份副本约为 400 MB。每桶 200 B 只是键和对象开销的暂定预算，实际编码、内存碎片、过期索引、进程和复制缓冲的开销还要测量。再算判定量：每次请求只查一个桶，每秒就要判定 10,000 次；若分别检查用户桶和租户桶，最多需要 20,000 次。把两个桶放到同一槽并用脚本合并后，仍是每秒 10,000 次调用，但每次调用要做更多工作。</p></div><div class="lang-en"><p>In decimal units, 1,000,000×200 B=200 MB, or about 400 MB with one replica. The per-bucket allowance is provisional; measure encoding, fragmentation, expiry metadata, process space, and replication buffers. One bucket per request means 10,000 decisions/s; separate user and tenant checks can require 20,000/s. A same-slot script keeps 10,000 calls but performs more work.</p></div></div><div class="bilingual"><div class="lang-zh"><p>判定 p99 为 2 ms、等待不超过 5 ms，目前都是待验证的目标。按上述假设，内存大小尚未迫使我们分片，但热点键和尾延迟可能更早成为瓶颈。是否能达到目标，要用真实的键分布和脚本压测，不能仅凭选用了哪种产品来判断。</p></div><div class="lang-en"><p>The 2 ms p99 and 5 ms deadline are targets to validate. Memory has not yet forced sharding under these assumptions; hot keys and tail latency may constrain the design first. Test the actual key distribution and script.</p></div></div></details></section>
 
-<section><h2><span class="lang-zh">请求路径：网关先判定，再转发业务请求</span><span class="lang-en">Request path: decide before forwarding</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>Redis 只保存和检查额度，不转发业务请求。</strong> 第 3 帧展示获准请求的完整往返，第 4 帧加入返回 429 的拒绝分支，第 5 帧再把规则刷新放到请求路径之外。时序图从上往下读：实线是请求，铜橙虚线是正常返回，短虚线标出拒绝。最后一帧是架构总览，不表示消息次序。</p></div><div class="lang-en"><p><strong>Redis stores quota; it does not forward business traffic.</strong> Frame 3 completes the normal loop, frame 4 adds 429, and frame 5 moves policy refresh off the request path. Read time downward: solid arrows are calls, copper dashed arrows are normal replies, and short-dashed arrows mark denials. The final frame shows dependencies, not message order.</p></div></div><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">请求路径：网关先判定，再转发业务请求</span><span class="lang-en">Request path: decide before forwarding</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>Redis 只保存和检查额度，不转发业务请求。</strong> 第 1–3 帧按时间从上往下读：实线是调用，铜橙虚线是回复。第 3 帧展示获准请求的完整往返。第 4 帧按 Redis 的判定只选一条分支：获准时网关转发请求；额度不足时走短虚线，网关直接返回 429。第 5 帧看组件依赖，不看消息先后：规则刷新不在请求路径上。</p></div><div class="lang-en"><p><strong>Redis stores quota; it does not forward business traffic.</strong> Read frames 1–3 from top to bottom in time order: solid arrows are calls and copper dashed arrows are replies. Frame 3 shows the full round trip for an allowed request. In frame 4, follow just one branch based on the Redis verdict: the gateway forwards on allow, or follows the short-dashed branch and returns 429 on insufficient quota. Frame 5 shows dependencies, not message order: policy refresh is off the request path.</p></div></div><figure class="deck d2-deck">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">网关用谁的身份建键？</span><span class="lang-en">Whose identity defines the key?</span></p>
         <div class="plot">
@@ -99,14 +99,14 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">额度不足时，谁返回 429？</span><span class="lang-en">Who returns the 429?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 670 565" class="board" style="--drawing-width:670" role="img" aria-labelledby="d1s4t d1s4d">
+          <svg viewBox="0 0 685 698" class="board" style="--drawing-width:685" role="img" aria-labelledby="d1s4t d1s4d">
             <title id="d1s4t">额度不足时，谁返回 429？ / Who returns the 429?</title>
-            <desc id="d1s4d">Redis 确认额度不足。与上一帧的获准请求不同，网关直接返回 429，不调用服务。 Redis confirms insufficient quota. Unlike the previous allowed request, this one ends at the gateway with 429; the service is not called.</desc>
+            <desc id="d1s4d">客户端向网关发送 GET /items。Redis EVAL 已返回配额判定：额度足够时网关转发给业务服务；本次额度不足，网关直接向客户端返回 429，不调用服务。 The client sends GET /items to the gateway. Once Redis EVAL returns a verdict, allow sends the request to the service. Here Redis confirms insufficient quota: the gateway returns 429 to the client without calling the service.</desc>
             <image class="paper" href="../assets/diagrams/ch04/d1s4.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch04/d1s4.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">如果额度不足，网关直接向客户端返回 429，不调用业务服务。短虚线标出拒绝结果。与上一帧的获准请求不同，本次不会触发下游查询。</span><span class="lang-en">A deny ends business processing at Gateway and returns 429. Short-dashed arrows mark the denial. Unlike the allowed request in the previous frame, this one never triggers a downstream query.</span></figcaption>
+        <figcaption><span class="lang-zh">网关收到 Redis 的配额判定后才选择路径。额度足够，才把 GET /items 转发给业务服务；本次 Redis 确认额度不足，沿短虚线读：网关向客户端返回 429，不发起下游查询。</span><span class="lang-en">The gateway branches on the quota verdict from Redis. Only allow forwards GET /items to the service. Here Redis confirms insufficient quota: follow the short-dashed branch to the gateway’s 429 reply to the client. There is no downstream query.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">规则刷新在哪条路径上？</span><span class="lang-en">Where does a policy update go?</span></p>
@@ -345,14 +345,14 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">两台网关，共用哪一份余额？</span><span class="lang-en">Which balance do both gateways share?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 700 287" class="board" style="--drawing-width:700" role="img" aria-labelledby="d3s1t d3s1d">
+          <svg viewBox="0 0 435 477" class="board" style="--drawing-width:435" role="img" aria-labelledby="d3s1t d3s1d">
             <title id="d3s1t">两台网关，共用哪一份余额？ / Which balance do both gateways share?</title>
-            <desc id="d3s1d">Redis 的共享键初始只有一个令牌，期间无补充。A 先提交一次包含补充、检查和扣减的 EVAL。 One Redis key starts with one token and no refill. A sends a single EVAL that refills, checks and debits atomically.</desc>
+            <desc id="d3s1d">网关 A 和 B 指向 Redis 的同一个桶键，初始只有 1 个令牌，期间不补充。实线表示 A 先提交 EVAL，虚线表示 B 随后也依赖这个键。每次 EVAL 原子地补充、检查并在获准时扣减。 Both gateways use one Redis bucket key, initially holding one token with no refill during the example. The solid edge shows A submitting EVAL first; the dashed edge shows B using the same key later. Each EVAL atomically refills, checks and debits only on allow.</desc>
             <image class="paper" href="../assets/diagrams/ch04/d3s1.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch04/d3s1.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">假设桶里只剩 1 个令牌，两个请求之间也没有新补充。从上往下读：实线为调用，带有结果的虚线为回复。把补充、检查和扣减放在一次 EVAL 脚本执行中，先看网关 A 的请求如何处理。</span><span class="lang-en">One token remains, with no refill. Read downward: solid arrows are calls; dashed result arrows are replies. A single EVAL contains refill, test, and debit; draw the serialization order.</span></figcaption>
+        <figcaption><span class="lang-zh">两条边汇入 Redis 的同一个桶键：初始只有 1 个令牌，期间不补充。实线是 A 先提交的 EVAL，虚线是 B 随后要用的同一个键，不是回复。每次 EVAL 把补充、检查和获准时的扣减放在一次原子执行内。</span><span class="lang-en">Both edges reach one Redis bucket key. It starts with one token and receives no refill during this example. The solid edge is A’s first EVAL; the dashed edge is B’s later use of the same key, not a reply. Each EVAL atomically refills, checks and debits only on allow.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">先扣减，再返回允许</span><span class="lang-en">Commit the debit before returning allow</span></p>
@@ -693,14 +693,14 @@ checkRolling(key, now, uniqueAttempt):
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">敏感接口为何返回 503？</span><span class="lang-en">Why does a sensitive API return 503?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 682 608" class="board" style="--drawing-width:682" role="img" aria-labelledby="d5s4t d5s4d">
+          <svg viewBox="0 0 495 496" class="board" style="--drawing-width:495" role="img" aria-labelledby="d5s4t d5s4d">
             <title id="d5s4t">敏感接口为何返回 503？ / Why does a sensitive API return 503?</title>
-            <desc id="d5s4d">配额无法确认时，网关向客户端返回 503 而不调用敏感服务。这与确认额度不足时返回 429 不同。 Without a known decision the gateway returns 503, not 429, and never invokes the sensitive service.</desc>
+            <desc id="d5s4d">短信请求到达网关后，若 Redis EVAL 在 5 ms 内回复，允许才转发，确认额度不足则由网关返回 429。若到期没有回复，配额未知而非不足；网关返回 503，不调用短信服务。 For an SMS request, a Redis EVAL reply within 5 ms lets the gateway distinguish allow (forward) from confirmed insufficient quota (return 429). With no reply by the deadline the quota decision is unknown, not a denial: the gateway returns 503 without calling the SMS service.</desc>
             <image class="paper" href="../assets/diagrams/ch04/d5s4.parchment.svg" width="100%" height="100%"/>
             <image class="night" href="../assets/diagrams/ch04/d5s4.dracula.svg" width="100%" height="100%"/>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">短信等敏感接口若无法确认配额，网关就返回 503，不再调用业务服务。这里并未确认用户超额，因此不同于返回 429 的分支；标着 503 的短虚线直接从网关回到客户端。</span><span class="lang-en">Sensitive APIs such as SMS stop at Gateway with 503 when quota cannot be checked. This differs from a confirmed over-quota 429. Service is not called.</span></figcaption>
+        <figcaption><span class="lang-zh">按网关在 5 ms 截止时看到的结果选一行。第一行是本次请求：没有回复，扣减可能已经发生；网关不能断言超额，只向客户端返回 503，不调用短信服务。另两行都有明确判定：额度不足才返回 429，获准才转发短信请求。</span><span class="lang-en">Read the row that matches what the gateway knows at its 5 ms deadline. This request follows the first row: no reply arrived, and a debit may already have happened. The gateway returns 503 without invoking the SMS service. The other rows require a verdict: a confirmed denial returns 429; only allow forwards the request.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">哪些请求能在故障时继续？</span><span class="lang-en">Which requests may proceed during an outage?</span></p>
