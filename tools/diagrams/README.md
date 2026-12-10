@@ -42,6 +42,16 @@ D2 内嵌字体随 SVG 分发。生成后检查 SVG 不含脚本、事件属性�
 
 官方资料：[CLI 手册](https://d2lang.com/tour/man/)（在线手册可能已升级，本工具实际选项以 v0.7.1 `--help` 验证）、[主题](https://d2lang.com/tour/themes/)（`--theme` 与系统 dark-theme 的区别）、[导出](https://d2lang.com/tour/exports/)。本轮已实际运行该固定版本的 CLI 验证用法。
 
+## v2 样式
+
+试点图源首行单独写 `# style: v2`，原来的图意注释放在第二行。编译与 `--check` 都先检查原图源，再按主题前置 `style.parchment.d2` 或 `style.dracula.d2`。未标记的图不加载共享样式。v2 源只写结构、短英文标签、类和布局；禁止十六进制色值、`linear-gradient`、`classes:` 定义、`font-size` 和 `stroke-width`，现有静态资源与配置禁令同样适用。双主题取色以[视觉规范 §3.1](../../docs/DIAGRAM_VISUAL_PLAN.md#31-调色板单一来源本表)为准。
+
+节点用 `node` 搭配 `focus`、`ext`、`store`、`cache`、`queue`、`candidate` 或 `ghost`；边界用 `zone`，激活条用 `span` 或 `span-focus`。连线用 `req`、`res`、`async`、`opt` 或 `fail`；用 `class: [req; hot]` 强调本步，用 `class: [req; past]` 弱化旧步，二者互斥，失败边不叠 `hot`。
+
+在 `figure.deck.d2-deck` 加 `dg-v2`。按[视觉规范 §5](../../docs/DIAGRAM_VISUAL_PLAN.md#5-帧间稳定)，同组固定参与方顺序或组件格位，未出场用 `ghost`，时序帧产物等宽。取全组最大宽 `W`、最大高 `H` 作为每帧外层 `viewBox="0 0 W H"`，并设 `--drawing-width:W`。每个主题的 `<image>` 用其产物真实宽高，`x=(W−w)/2`、`y=0`，不可用 `100%` 拉伸。目标为 `W≤760`、`H≤560`。
+
+v2 时序图在构建时收紧 D2 0.7.1 固定的消息行距，同步生命线、激活条、标签遮罩与箭头，不缩放节点、文字或箭头。v2 数据库圆柱保留原尺寸和连接点，减浅顶盖，避免弧线穿字。组件图同排混合不同高度时，可用透明的单格布局容器防止拉伸；消息边仍连接真实节点，而非容器。
+
 ## 页面引用
 
 逐步图沿用 Ch01 `#world-map`：`figure.deck.d2-deck` 搭配帧标题、`.plot` 和原有 `figcaption`。`.plot` 里保留一块带原帧 ID、`title` 和 `desc` 的 `svg.board`；其中 `image.paper`、`image.night` 分别引用浅色、深色产物。重建后以产物根 SVG 的 `viewBox` 同步外层 `viewBox`，并将其宽度写入 `--drawing-width`，以免布局变了而播放器仍按旧尺寸显示。`--check` 只比对产物，不代替实页验收。定量图可以直接在同一画板内绘制，无需生成两份资产。
