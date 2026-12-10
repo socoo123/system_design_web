@@ -189,6 +189,8 @@ classes: {
   queue: {shape: queue; style: {fill: "#EFEBF7"; stroke: "#6D5BA8"}}
   candidate: {style: {fill: "#FBF5EC"; stroke: "#ED6635"; stroke-dash: 4}}
   ghost: {style: {fill: "#FBF5EC"; stroke: "#CFC5B9"; stroke-dash: 4; font-color: "#B4ACA3"; bold: false}}
+  gate: {style: {fill: "#EAF0F3"; stroke: "#466B85"; stroke-width: 2}}
+  deny: {style: {fill: "#FBF5EC"; stroke: "#9F1239"; stroke-dash: 4; font-color: "#9F1239"}}
   zone: {style: {fill: "transparent"; stroke: "#C4B7A9"; stroke-dash: 4; border-radius: 12; font-color: "#66615C"; font-size: 13; bold: false}}
   span: {style: {fill: "#FFFDFA"; stroke: "#C4B7A9"}}
   span-focus: {style: {fill: "#F9EEE2"; stroke: "#ED6635"}}
@@ -202,7 +204,7 @@ classes: {
 }
 ```
 
-- 用法：节点 `class: [node; focus]`、`class: [node; store]`、`class: [node; ghost]`；边 `class: [req; hot]`、`class: [res; past]`。
+- 用法：节点 `class: [node; focus]`、`class: [node; store]`、`class: [node; ghost]`；决策流程的判断点 `class: [node; gate]`、拒绝结果 `class: [node; deny]`；边 `class: [req; hot]`、`class: [res; past]`。
 - `theme-overrides` 各键对应的实际部位（生命线、连线标签底、默认文字）由执行者用一张测试图核对，必要时调整 N/B 映射，但最终颜色只能取自 §3.1。
 - 已验证：D2 0.7.1 接受前置的 `vars.d2-config.theme-overrides`，双引号字符串内的 `${var}` 可替换；`stroke-width` 必须为整数。
 
