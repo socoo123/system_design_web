@@ -34,7 +34,7 @@ function compactTimeline(nodes,edits){
   return [+m[1],+m[2]];
  });
  const start=Math.min(...ends.map(p=>p[0])), end=Math.max(...ends.map(p=>p[1]));
- const margin=8, top=y+config.pad-margin;
+ const margin=10, top=y+config.pad-margin;
  const height=Math.min(h-2*(config.pad-margin),Math.round(w*.72),540);
  const ratio=(top+height-margin-end)/(end-start);
  const at=v=>+(v+Math.max(0,v-start)*ratio).toFixed(3);
@@ -42,7 +42,7 @@ function compactTimeline(nodes,edits){
  const labels=nodes.filter(n=>n.tag==='text'&&n.parent?.classes.some(c=>['req','res','async','opt','fail'].includes(c)));
  if(!ends.length||end<=start||ratio<=-1||labels.length!==masks.length)throw Error('Unexpected D2 sequence layout');
 
- function set(n,attrs){edits.set(n,attrs);}
+ function set(n,attrs){edits.set(n,{...(edits.get(n)||{}),...attrs});}
  set(outer,{height,viewBox:`0 0 ${w} ${height}`});
  set(board,{height,viewBox:`${x} ${top} ${w} ${height}`});
  for(const n of nodes){
@@ -50,7 +50,7 @@ function compactTimeline(nodes,edits){
    set(n,{y:top,height});
   }else if(n.tag==='rect'&&n.parent?.parent?.classes.some(c=>c==='span'||c==='span-focus')){
    const a=+n.attrs.y, b=a+(+n.attrs.height);
-   set(n,{y:at(a),height:+(at(b)-at(a)).toFixed(3)});
+   set(n,{y:at(a),height:+(at(b)-at(a)).toFixed(3),rx:'2.5'});
   }
  }
  for(const n of paths){
@@ -67,29 +67,94 @@ function compactTimeline(nodes,edits){
  }
 }
 
-function layoutV2(svg,sequence){
- const nodes=parse(svg), edits=new Map();
+const BADGE_THEMES={
+ parchment:{
+  ghost:'#A8A096',
+  store:{band:'#E2EDF4',fg:'#3B6684',iconBg:'#EFF5F9'},
+  cache:{band:'#E8F1F7',fg:'#4B7591',iconBg:'#F5F9FC'},
+  queue:{band:'#E9E5F5',fg:'#574D8A',iconBg:'#F4F2FA'},
+  gate:{band:'#E2EDF4',fg:'#3B6684',iconBg:'#EFF5F9'},
+ },
+ dracula:{
+  ghost:'#807693',
+  store:{band:'#1F3B47',fg:'#6ECBD4',iconBg:'#182E38'},
+  cache:{band:'#223645',fg:'#82B9CE',iconBg:'#1B2A36'},
+  queue:{band:'#3A3220',fg:'#D8BA6A',iconBg:'#2E281B'},
+  gate:{band:'#1F3B47',fg:'#6ECBD4',iconBg:'#182E38'},
+ },
+};
+const BADGE_META={
+ store:{label:'DB',totalW:29,iconOffset:0,textOffset:13.5,icon:(fg,bg)=>`<g fill="none" stroke="${fg}" stroke-width="1.15"><ellipse cx="5" cy="2.2" rx="4.4" ry="1.7" fill="${bg}"/><path d="M 0.6 2.2 V 8.0 A 4.4 1.7 0 0 0 9.4 8.0 V 2.2"/><path d="M 0.6 5.1 A 4.4 1.7 0 0 0 9.4 5.1"/></g>`},
+ cache:{label:'CACHE',totalW:48,iconOffset:0,textOffset:14,icon:(fg)=>`<g fill="none" stroke="${fg}" stroke-width="1.15" stroke-linejoin="round" stroke-linecap="round"><path d="M 5 0.8 L 9.5 3.3 L 5 5.8 L 0.5 3.3 Z"/><path d="M 0.5 5.9 L 5 8.4 L 9.5 5.9"/></g>`},
+ queue:{label:'QUEUE',totalW:50,iconOffset:0,textOffset:15,icon:(fg)=>`<g fill="none" stroke="${fg}" stroke-width="1.15" stroke-linecap="round"><rect x="0.5" y="1" width="10.5" height="7.4" rx="1.5"/><line x1="4" y1="1.3" x2="4" y2="8.1"/><line x1="7.5" y1="1.3" x2="7.5" y2="8.1"/></g>`},
+ gate:{label:'CHECK',totalW:47,iconOffset:0,textOffset:13,icon:(fg)=>`<g fill="none" stroke="${fg}" stroke-width="1.15" stroke-linejoin="round"><path d="M 4.5 0.7 L 8.3 4.5 L 4.5 8.3 L 0.7 4.5 Z"/></g>`},
+};
+
+function cardBadgeSvg(role,rect,isGhost,theme,strokeW){
+ const pal=BADGE_THEMES[theme], spec=pal[role], meta=BADGE_META[role];
+ const x=+rect.attrs.x, y=+rect.attrs.y, w=+rect.attrs.width, r=+(rect.attrs.rx||8);
+ const inset=strokeW>=2?1.05:0.55, bh=17, ir=Math.max(1,r-inset);
+ const fg=isGhost?pal.ghost:spec.fg, bg=isGhost?'none':spec.iconBg;
+ const cx=x+w/2, left=+(cx-meta.totalW/2).toFixed(2), iy=+(y+4).toFixed(2), ty=+(y+12.1).toFixed(2);
+ const band=isGhost?'':`<path d="M ${(x+r).toFixed(2)} ${(y+inset).toFixed(2)} H ${(x+w-r).toFixed(2)} A ${ir.toFixed(2)} ${ir.toFixed(2)} 0 0 1 ${(x+w-inset).toFixed(2)} ${(y+r).toFixed(2)} V ${(y+bh).toFixed(2)} H ${(x+inset).toFixed(2)} V ${(y+r).toFixed(2)} A ${ir.toFixed(2)} ${ir.toFixed(2)} 0 0 1 ${(x+r).toFixed(2)} ${(y+inset).toFixed(2)} Z" fill="${spec.band}"/>`;
+ const dash=isGhost?' stroke-dasharray="3 3"':'';
+ const line=`<line x1="${(x+inset).toFixed(2)}" y1="${(y+bh).toFixed(2)}" x2="${(x+w-inset).toFixed(2)}" y2="${(y+bh).toFixed(2)}" stroke="${fg}" stroke-opacity="${isGhost?'0.28':'0.22'}" stroke-width="1"${dash}/>`;
+ const icon=`<g transform="translate(${(left+meta.iconOffset).toFixed(2)}, ${iy})">${meta.icon(fg,bg)}</g>`;
+ const text=`<text x="${(left+meta.textOffset).toFixed(2)}" y="${ty}" fill="${fg}" style="font-family:ui-sans-serif,system-ui,-apple-system,'Segoe UI',sans-serif;font-size:9px;font-weight:700;letter-spacing:0.08em;text-anchor:start">${meta.label}</text>`;
+ return band+line+icon+text;
+}
+
+function layoutV2(svg,sequence,theme){
+ const nodes=parse(svg), edits=new Map(), inserts=new Map();
  if(sequence)compactTimeline(nodes,edits);
- // The native cylinder cap occupies 2/3 of a 72px database's height:
- // it strikes through the name. Preserve the bounds and connection points.
+ const [,board]=nodes.filter(n=>n.tag==='svg');
+ const firstShapeGroup=nodes.find(n=>n.tag==='g'&&n.parent===board);
+ const shadowDef=theme==='parchment'&&firstShapeGroup?'<defs><filter id="dg-shadow" x="-15%" y="-15%" width="130%" height="145%"><feDropShadow dx="0" dy="1.5" stdDeviation="2" flood-color="#28221D" flood-opacity="0.075"/></filter></defs>':'';
  for(let i=0;i<nodes.length;i++){
-  const shape=nodes[i];
-  if(!shape.classes.includes('shape')||!shape.parent?.classes.includes('store'))continue;
-  const body=nodes[i+1], lip=nodes[i+2];
-  if(body?.tag!=='path'||lip?.tag!=='path'||body.parent!==shape||lip.parent!==shape)throw Error('Unexpected D2 database shape');
-  const points=[...body.attrs.d.matchAll(/[MC] ([-\d. ]+)/g)].flatMap(m=>m[1].trim().split(/\s+/).map(Number));
-  const xs=points.filter((_,i)=>i%2===0), ys=points.filter((_,i)=>i%2===1);
-  const left=Math.min(...xs), right=Math.max(...xs), top=Math.min(...ys), bottom=Math.max(...ys);
-  const rx=(right-left)/2, ry=(bottom-top)/8, a=top+ry, b=bottom-ry;
-  edits.set(body,{d:`M ${left} ${a} A ${rx} ${ry} 0 0 1 ${right} ${a} V ${b} A ${rx} ${ry} 0 0 1 ${left} ${b} Z`});
-  edits.set(lip,{d:`M ${left} ${a} A ${rx} ${ry} 0 0 0 ${right} ${a}`});
+  const g=nodes[i];
+  if(g.tag!=='g'||!g.classes.includes('node'))continue;
+  const shape=nodes[i+1];
+  if(!shape||!shape.classes.includes('shape')||shape.parent!==g)continue;
+  const rect=nodes[i+2];
+  if(!rect||rect.tag!=='rect'||rect.parent!==shape)continue;
+  const isGhost=g.classes.includes('ghost'), isFlat=isGhost||g.classes.includes('candidate')||g.classes.includes('deny');
+  if(theme==='parchment'&&!isFlat){
+   edits.set(shape,{...(edits.get(shape)||{}),filter:'url(#dg-shadow)'});
+  }
+  const role=['store','cache','queue','gate'].find(r=>g.classes.includes(r));
+  if(role){
+   const swMatch=/stroke-width:\s*([\d.]+)/.exec(rect.attrs.style||'');
+   const sw=swMatch?+swMatch[1]:1;
+   inserts.set(shape.innerEnd,cardBadgeSvg(role,rect,isGhost,theme,sw));
+   const textNode=nodes.find(n=>n.tag==='text'&&n.parent===g);
+   if(textNode){
+    const shifted=+(+textNode.attrs.y+7).toFixed(3);
+    edits.set(textNode,{...(edits.get(textNode)||{}),y:shifted});
+   }
+  }
  }
- let offset=0, parts=[];
+ // Collect atomic replacements by source offset (tag attribute edits + inner insertions).
+ const ops=[];
+ if(shadowDef&&firstShapeGroup)ops.push({start:firstShapeGroup.start,end:firstShapeGroup.start,text:shadowDef});
  for(const n of nodes){
   const attrs=edits.get(n);
   if(!attrs)continue;
-  const tag=svg.slice(n.start,n.innerStart).replace(/\b(class|viewBox|[dy]|height)="[^"]*"/g,(s,k)=>k in attrs?`${k}="${attrs[k]}"`:s);
-  parts.push(svg.slice(offset,n.start),tag);offset=n.innerStart;
+  let tag=svg.slice(n.start,n.innerStart);
+  const replaced=new Set();
+  tag=tag.replace(/\b(class|viewBox|filter|rx|[dy]|height)="[^"]*"/g,(s,k)=>{
+   if(k in attrs){replaced.add(k);return `${k}="${attrs[k]}"`;}
+   return s;
+  });
+  const extra=Object.entries(attrs).filter(([k])=>!replaced.has(k)).map(([k,v])=>` ${k}="${v}"`).join('');
+  if(extra)tag=tag.replace(/\s*(\/?>)$/,`${extra}$1`);
+  ops.push({start:n.start,end:n.innerStart,text:tag});
+ }
+ for(const [pos,text] of inserts.entries())ops.push({start:pos,end:pos,text});
+ ops.sort((a,b)=>a.start-b.start||a.end-b.end);
+ let offset=0, parts=[];
+ for(const op of ops){
+  parts.push(svg.slice(offset,op.start),op.text);
+  offset=op.end;
  }
  parts.push(svg.slice(offset));
  return parts.join('');
@@ -111,7 +176,7 @@ try{
    const compileInput=v2?themedInput(source,theme):input;
    execFileSync(bin,[`--layout=${config.layout}`,`--theme=${themeId}`,'--dark-theme=-1',`--pad=${config.pad}`,`--scale=${config.scale}`,'--bundle=true','--sketch=false','--center=false','--target=','--animate-interval=0',`--salt=${stem.replaceAll('/','-')}-${theme}`,'--timeout=120',compileInput,generated],{env,stdio:'pipe'});
    let svg=fs.readFileSync(generated,'utf8');
-   if(v2)svg=layoutV2(svg,/^shape:\s*sequence_diagram\s*$/m.test(source));
+   if(v2)svg=layoutV2(svg,/^shape:\s*sequence_diagram\s*$/m.test(source),theme);
    svg=svg.replace(/<svg\b/, '<svg role="img" aria-labelledby="diagram-title diagram-desc"').replace(/(<svg\b[^>]*>)/,`$1<title id="diagram-title">${escape(metadata.title)}</title><desc id="diagram-desc">${escape(metadata.description)}</desc>`);
    const errors=validateSvg(svg,name);if(errors.length)throw Error(errors.join('\n'));
    if(check){if(!fs.existsSync(output)||fs.readFileSync(output,'utf8')!==svg)throw Error(`${name}: stale or missing generated output; run build.mjs`);}
