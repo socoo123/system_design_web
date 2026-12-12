@@ -8,16 +8,26 @@
   <link rel="stylesheet" href="../assets/css/style.css">
   <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261201">
   <style>
-    #ch15 .manifest-map text { font: 600 21px var(--sans); fill: rgb(var(--fg-strong)); text-anchor: middle; }
-    #ch15 .manifest-map .axis { font-size: 18px; fill: rgb(var(--fg-muted)); }
-    #ch15 .manifest-map .row { font-size: 19px; text-anchor: start; }
-    #ch15 .manifest-map .entry { fill: #C9AD8152; stroke: #968371; stroke-width: 2; }
-    #ch15 .manifest-map .block { fill: #3D6083; stroke: #819FBD; stroke-width: 2; }
-    #ch15 .manifest-map .block-id { fill: #fff; }
-    #ch15 .manifest-map .ref { fill: none; stroke: #70828D; stroke-width: 3; }
-    #ch15 .manifest-map .point { fill: #70828D; }
-    #ch15 .manifest-map .edited { stroke: #C07850; stroke-width: 3; }
-    #ch15 .manifest-map .count { fill: #9F9CB740; stroke: #858396; stroke-width: 2; }
+    #ch15 .dg-v2 .board { fill: rgb(var(--dg-text)); font: 500 16px var(--sans); font-variant-numeric: tabular-nums; }
+    #ch15 .dg-v2 .sheet { fill: rgb(var(--dg-node)); stroke: rgb(var(--dg-node-line)); }
+    #ch15 .dg-v2 .record, #ch15 .dg-v2 .atomic { fill: rgb(var(--dg-store-soft)); stroke: rgb(var(--dg-store)); stroke-width: 1.5; }
+    #ch15 .dg-v2 .atomic { stroke-dasharray: 6 4; }
+    #ch15 .dg-v2 .marked { fill: rgb(var(--dg-hot-soft)); stroke: rgb(var(--dg-hot)); stroke-width: 2; }
+    #ch15 .dg-v2 .blocked { fill: rgb(var(--dg-fail-soft)); stroke: rgb(var(--dg-fail)); stroke-dasharray: 5 4; stroke-width: 1.5; }
+    #ch15 .dg-v2 .pending { fill: rgb(var(--dg-async-soft)); stroke: rgb(var(--dg-async)); }
+    #ch15 .dg-v2 .rule { fill: none; stroke: rgb(var(--dg-node-line)); stroke-width: 1.25; }
+    #ch15 .dg-v2 .route { fill: none; stroke: rgb(var(--dg-ink)); stroke-width: 1.8; stroke-linejoin: round; }
+    #ch15 .dg-v2 .active-ref { fill: none; stroke: rgb(var(--dg-hot)); stroke-width: 2.5; }
+    #ch15 .dg-v2 .break-mark { fill: none; stroke: rgb(var(--dg-fail)); stroke-width: 3; }
+    #ch15 .dg-v2 .ink-dot { fill: rgb(var(--dg-ink)); }
+    #ch15 .dg-v2 .field { fill: rgb(var(--dg-muted)); font-size: 15px; }
+    #ch15 .dg-v2 .value { font: 600 16px var(--mono); }
+    #ch15 .dg-v2 .result { font-size: 20px; font-weight: 680; }
+    #ch15 .dg-v2 .key { fill: rgb(var(--dg-store)); font-weight: 650; }
+    #ch15 .dg-v2 .focus-text { fill: rgb(var(--dg-hot-text)); font-weight: 680; }
+    #ch15 .dg-v2 .failure { fill: rgb(var(--dg-fail)); font-weight: 650; }
+    [data-locale="both"] #ch15 .dg-v2 .paired > text.lang-zh { transform: translateY(-10px); }
+    [data-locale="both"] #ch15 .dg-v2 .paired > text.lang-en { transform: translateY(10px); font-size: 14px; }
   </style>
   <script src="../assets/js/boot.js"></script>
 </head>
@@ -47,27 +57,49 @@
 <section class="goal"><h2><span class="lang-zh">本章要点：先存好字节，再发布文件版本</span><span class="lang-en">Three decisions: store bytes, then publish a version</span></h2><div class="bilingual"><div class="lang-zh"><ul><li><strong>分开两条路径：</strong>客户端把文件字节直接传到对象存储；目录、权限和版本由元数据事务管理。</li><li><strong>分开两种成功：</strong>服务端核验所有块并登记保护记录后，才允许按条件提交版本；收到 PUT 确认（ACK）还不代表文件已保存。</li><li><strong>分开两种进度：</strong>幂等回执确认服务端是否已提交；设备再从持久保存的变更游标继续补拉，垃圾回收（GC）必须保护同步所需的数据。</li></ul></div><div class="lang-en"><ul><li><strong>Separate paths:</strong> direct bytes, transactional directory, permission and version metadata.</li><li><strong>Separate successes:</strong> verify and pin every block before conditional publication; a PUT ACK is not a saved file.</li><li><strong>Separate progress:</strong> idempotent receipts confirm server commits; durable change cursors repair device sync while GC protects their dependencies.</li></ul></div></div></section><section><h2><span class="lang-zh">30 秒开场：先设计文件同步，不做字符级协作</span><span class="lang-en">The 30-second open: files without character-level collaboration</span></h2><div class="bilingual"><div class="lang-zh"><p class="say">每个文件都有稳定的标识 file_id，版本历史归在这个标识下，每版用一份有序块清单（manifest）描述内容。客户端先切块，查找有权复用的引用，再上传缺少的块；服务端核验后登记会话保护记录（pin），再比较父版本，决定能否提交。两台设备离线编辑同一文件时，后提交的一方不能直接覆盖前者，可以另存冲突副本。通知负责唤醒设备，设备靠变更日志补齐遗漏；删除时先移除引用，再回收已无保护的块。</p><p>开始设计前，先确认单文件上限、最长离线期、冲突策略、历史保留时间，以及租户和分享权限。本章设计文件上传、下载和多端同步，保留 30 天历史；暂不实现实时协作、端到端加密或跨地域双活。</p></div><div class="lang-en"><p class="say">A stable file_id owns version history, with an ordered block manifest per version. Clients chunk, locate authorized reuse and upload missing blocks. The server verifies and pins before conditionally committing the parent. Offline edits cannot silently overwrite: the loser can save a conflict copy. Notifications wake devices; change history and catch-up establish correctness. Remove references before reclaiming unprotected bytes.</p><p>Clarify file limits, offline duration, conflict policy, history, tenancy and sharing. This chapter covers upload/download, device sync and 30-day history, without implementing live collaboration, end-to-end encryption or regional active-active.</p></div></div><div class="bilingual"><div class="lang-zh"><p><strong>“已保存”的含义是：</strong>版本事务确认后，从权威数据库读取当前文件，会看到这一版或之后提交的版本；指定版本读取时，拿到的仍是同一份不可变清单。其他设备随后逐步补齐。界面应分别展示对象 PUT 成功、块已核验并受 pin 保护、版本已提交，以及另一台设备已在本地应用这四个状态。</p></div><div class="lang-en"><p><strong>Saved:</strong> after commit acknowledgement, authority reads observe that version or a later commit; version-specific reads retain the same immutable manifest. Other devices catch up eventually. Object PUT, verification/pin, version commit and remote local application are four distinct UI states.</p></div></div></section><section><h2><span class="lang-zh">估算规模：先分清单位、假设和容量口径</span><span class="lang-en">Separate units, assumptions and capacity</span></h2>
 <details><summary><span class="lang-zh">展开完整假设 A1–A11</span><span class="lang-en">Expand assumptions A1–A11</span></summary><table><thead><tr><th><span class="lang-zh">假设</span><span class="lang-en">Assumption</span></th><th><span class="lang-zh">取值</span><span class="lang-en">Value</span></th><th><span class="lang-zh">这项假设影响什么</span><span class="lang-en">What it changes</span></th></tr></thead><tbody><tr><td><span class="lang-zh">A1 · 用户</span><span class="lang-en">A1 · users</span></td><td>10M DAU · 50M accounts</td><td><span class="lang-zh">用日活用户数估算流量，用注册账号数计算配额总上限</span><span class="lang-en">DAU sizes traffic; accounts size the quota ceiling</span></td></tr><tr><td><span class="lang-zh">A2 · 保存量</span><span class="lang-en">A2 · saves</span></td><td>2 files/user/day · 100 MB/user/day</td><td><span class="lang-zh">由此得到平均每文件 50 MB；这些数字都只是教学假设</span><span class="lang-en">50 MB/file on average; all teaching assumptions</span></td></tr><tr><td><span class="lang-zh">A3 · 峰值与去重</span><span class="lang-en">A3 · peak and dedup</span></td><td>×5 · 0% upload reuse</td><td><span class="lang-zh">先按所有缺块都要上传来预留容量，不提前扣除未知的去重收益</span><span class="lang-en">Conservatively upload all missing bytes; no assumed dedup saving</span></td></tr><tr><td><span class="lang-zh">A4 · 单位与块大小</span><span class="lang-en">A4 · units and blocks</span></td><td>MB = 10⁶ B · MiB = 2²⁰ B · block = 4 MiB</td><td><span class="lang-zh">容量和带宽使用十进制单位；续传例子中 1 GiB 分为 256 块</span><span class="lang-en">Decimal capacity and bandwidth; the resume example uses 1 GiB = 256 blocks</span></td></tr><tr><td><span class="lang-zh">A5 · 配额、版本与冗余</span><span class="lang-en">A5 · quota, versions, redundancy</span></td><td>10 GB/account · 30 days · ×3</td><td><span class="lang-zh">配额表示逻辑容量上限；冗余三份只是本章的教学模型</span><span class="lang-en">Quota is a logical cap; three copies are a teaching model</span></td></tr><tr><td><span class="lang-zh">A6 · 同步设备</span><span class="lang-en">A6 · sync devices</span></td><td>1 other device/save</td><td><span class="lang-zh">由此把下载量粗估为与上传同一量级，公开分享流量另算</span><span class="lang-en">Downloads have the same rough magnitude; public sharing is extra</span></td></tr><tr><td><span class="lang-zh">A7 · 续传例子</span><span class="lang-en">A7 · resume example</span></td><td>1 GiB · 192/256 verified · 20 Mb/s</td><td><span class="lang-zh">用于计算理想链路上的传输下限；还在传输、尚未核验的块不算完成</span><span class="lang-en">Ideal-link lower bound; unverified in-flight blocks are unfinished</span></td></tr><tr><td><span class="lang-zh">A8 · 版本示例</span><span class="lang-en">A8 · version example</span></td><td>v7 [hA,hB,hC] → v8 [hA,hD,hC]</td><td><span class="lang-zh">三块各为 4 MiB，只对中间块作等长修改</span><span class="lang-en">Three 4 MiB blocks, a same-length edit in the middle only</span></td></tr><tr><td><span class="lang-zh">A9 · 会话与回收</span><span class="lang-en">A9 · sessions and GC</span></td><td>24 h session · 48 h grace</td><td><span class="lang-zh">会话过期后关闭；即使经过宽限期，删除仍需对象代际栅栏。这两个时间都是假设</span><span class="lang-en">Expiry closes sessions; generation fencing is still needed after grace; times are assumptions</span></td></tr><tr><td><span class="lang-zh">A10 · 工作目标</span><span class="lang-en">A10 · working targets</span></td><td>metadata p99 ≤ 300 ms · sync ≤ 5 s</td><td><span class="lang-zh">同步目标只适用于在线设备、4 MiB 增量且带宽足够的情形</span><span class="lang-en">Sync target is for online devices, a 4 MiB delta and sufficient bandwidth</span></td></tr><tr><td><span class="lang-zh">A11 · 暂存压力</span><span class="lang-en">A11 · staging pressure</span></td><td>1% abandoned bytes</td><td><span class="lang-zh">由此估算每天遗留 10 TB 暂存字节，48 小时约 20 TB，尚未计入冗余</span><span class="lang-en">10 TB staging/day, ≈20 TB at 48 hours, before redundancy</span></td></tr></tbody></table></details><div class="bilingual"><div class="lang-zh"><p>每天的文件保存次数为 10,000,000 × 2 = 20,000,000，平均每秒 20,000,000 ÷ 86,400 ≈ 231.5 次；按 5 倍峰值计算，约为每秒 1,157.4 次。这里统计的是文件级操作。字节流量要另算：每天入站 10,000,000 × 100 MB = 1 PB，平均为 11.57 GB/s，乘 8 换算成 92.59 Gb/s，再乘峰值系数 5，得到约 462.96 Gb/s。因此，推动字节直传的是带宽需求，不能据此认为元数据 API 已经有几十万 QPS。</p></div><div class="lang-en"><p>10,000,000 × 2 = 20,000,000 file saves/day; ÷86,400 ≈231.5/s average, ≈1,157.4/s at peak. Those are file operations. Daily inbound is 10,000,000 ×100 MB =1 PB, averaging 11.57 GB/s or 92.59 Gb/s, with a 5× peak of ≈462.96 Gb/s. This bandwidth forces direct upload; it does not mean the metadata API has hundreds of thousands of QPS.</p></div></div><div class="bilingual"><div class="lang-zh"><p>块上传请求也要单独估算。每人每天的 100 MB 除以 4,194,304 B，约合 23.84 个满块，但实际块数必须对每个文件分别向上取整。如果每人保存的两份文件都恰好为 50 MB，每份就需要 ceil(50,000,000 ÷ 4,194,304) = 12 块；每天共 2,000 万 × 12 = 2.4 亿次 PUT，平均每秒约 2,778 次，峰值每秒约 13,889 次。如果只知道总字节数，向上取整对每个文件增加的块数不到一块：1 PB ÷ 4 MiB + 2,000 万 &lt; 2.585 亿块/天，对应峰值每秒约 14,955 次，因此先按每秒约 1.5 万次预算。更精确的结果取决于实际文件大小分布。</p></div><div class="lang-en"><p>Size block operations separately. 100 MB/user ÷4,194,304 B ≈23.84 full-block equivalents, but round up per file. If both files are exactly 50 MB, each needs ceil(50,000,000/4,194,304)=12 blocks: 240M PUTs/day, ≈2,778/s average, ≈13,889/s peak. With total bytes alone, each file adds less than one rounding block: 1 PB/4 MiB +20M &lt;258.5M blocks/day, ≈14,955/s peak. Budget around 15K initially; the size distribution gives a closer estimate.</p></div></div><div class="bilingual"><div class="lang-zh"><p>所有账号的逻辑配额总上限为 50,000,000 × 10 GB = 500 PB，这不表示系统已经实际占用这么多空间。如果每天输入的 1 PB 全是新内容，连续 30 天都没有共享，新增块字节的上界就是 30 PB；按教学模型保留三份，需要 90 PB。这个数字还没有包含此前仍保留的文件、版本清单、日志和备份。保留 30 天历史，也不意味着当前文件存满 30 天就可以删除，所以 90 PB 不能当作全站存储总量。由于去重率未知，规划时先按节省 0% 计算，上线后再测量唯一块的实际增量。</p></div><div class="lang-en"><p>The quota ceiling is 50,000,000 ×10 GB =500 PB, not occupied storage. With 1 PB/day of entirely new unshared input, 30 days adds at most 30 PB of logical bytes; three teaching-model copies are 90 PB, excluding older live files, manifests, logs and backups. Thirty-day version retention does not delete every current file after thirty days, so this is not total site storage. Plan with 0% dedup savings until unique-block growth is measured.</p></div></div><div class="bilingual"><div class="lang-zh"><p>假设每次保存只同步到另一台设备，下载流量可粗估为与上传同一量级。规划网卡时，要分别看两个方向，不能把上传和下载相加后当成单向速率；公开分享、重复下载和本地缓存命中也要分别计入。5 秒同步目标只适用于在线设备和小增量：4 MiB × 8 ÷ 20 Mb/s ≈ 1.68 秒只是纯传输下限，还要留出通知、鉴权和落盘时间。同一链路传输 1 GiB 约需 429 秒，不能承诺也在 5 秒内完成。</p></div><div class="lang-en"><p>With one other syncing device per save, downloads have a similar magnitude; do not combine both directions into one-direction NIC capacity. Public sharing, retries and local cache hits need separate accounting. A five-second sync target applies to online devices and small deltas: 4 MiB ×8/20 Mb/s ≈1.68 s of transfer alone, plus notification, authorization and persistence. A 1 GiB transfer takes ≈429 s on that link and cannot share the five-second target.</p></div></div>
 </section><section><h2><span class="lang-zh">15.1 · 分层：字节直接上传，元数据决定版本何时发布</span><span class="lang-en">15.1 · Layers: direct bytes, metadata publication</span></h2>
-<figure class="deck d2-deck">
+<figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">一次保存先问谁？</span><span class="lang-en">Where does a save start?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 442 372" class="board" style="--drawing-width:442" role="img" aria-labelledby="d1s1t d1s1d">
+          <svg viewBox="0 0 714 510" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s1t d1s1d">
             <title id="d1s1t">一次保存先问谁？ / Where does a save start?</title>
             <desc id="d1s1d">客户端向元数据服务提交小的控制请求，得到会话或已提交的版本，不发送文件字节。 The client exchanges control requests and session or version results with Metadata; no file bytes travel on this path.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d1s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d1s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d1s1.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch15/d1s1.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route" d="M357 91 V148 H99 V91" stroke-dasharray="6 4"/>
+            <path class="route" d="M94 98 l5 -7 5 7"/>
+            <text x="228" y="136" class="key" text-anchor="middle">Session / saved version</text>
+            <g class="paired field" text-anchor="middle"><text x="573" y="129" class="lang-zh">这里只传元数据</text><text x="573" y="129" class="lang-en">No file bytes</text></g>
+            <text x="25" y="205" class="result">Metadata</text>
+            <g class="paired key" text-anchor="end"><text x="689" y="202" class="lang-zh">文件标识、权限、配额与当前版本</text><text x="689" y="202" class="lang-en">File ID, ACL, quota and head</text></g>
+            <rect x="25" y="233" width="664" height="150" rx="10" class="sheet"/>
+            <path class="rule" d="M25 282 H689 M25 332 H689 M188 233 V383"/>
+            <text x="45" y="265" class="key">Init</text>
+            <text x="209" y="265" class="value">tenant · owner · file_id · base_version</text>
+            <text x="45" y="314" class="key">Manifest</text>
+            <text x="209" y="314" class="value">ordered [digest, length] · size</text>
+            <text x="45" y="364" class="key">Session</text>
+            <text x="209" y="364" class="value focus-text">u42</text>
+            <g class="paired field" text-anchor="end"><text x="669" y="362" class="lang-zh">冻结清单，重启后仍可查</text><text x="669" y="362" class="lang-en">Frozen list survives restarts</text></g>
+            <g class="paired field" text-anchor="start"><text x="25" y="448" class="lang-zh">平均文件保存量</text><text x="25" y="448" class="lang-en">Average file saves</text></g>
+            <text x="689" y="448" class="result" text-anchor="end">20,000,000 / 86,400 ≈ 231.5/s</text>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">实线是控制请求，铜色虚线是响应。客户端先向 Metadata 确认文件标识、权限、配额和当前版本，不传文件字节。每天 2,000 万次文件保存 ÷ 86,400 ≈ 231 次/秒。</span><span class="lang-en">The solid line is a control request; the dashed copper line is its reply. Metadata handles file identity, permissions, quota and head version, not file bytes. 20M saves/day ÷ 86,400 ≈ 231/s.</span></figcaption>
+        <figcaption><span class="lang-zh">实线是控制请求，虚线是响应。客户端先向 Metadata 确认文件标识、权限、配额和当前版本，不传文件字节。每天 2,000 万次文件保存 ÷ 86,400 ≈ 231 次/秒。</span><span class="lang-en">The solid line is a control request; the dashed line is its reply. Metadata handles file identity, permissions, quota and head version, not file bytes. 20M saves/day ÷ 86,400 ≈ 231/s.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">何时可以回复成功？</span><span class="lang-en">When can Metadata report success?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 658 560" class="board" style="--drawing-width:658" role="img" aria-labelledby="d1s2t d1s2d">
+          <svg viewBox="0 0 714 510" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s2t d1s2d">
             <title id="d1s2t">何时可以回复成功？ / When can Metadata report success?</title>
             <desc id="d1s2d">元数据服务把目录、配额与版本变更交给主库；只有事务持久提交后才向客户端返回版本。 Metadata commits directory, quota and version updates to Primary before reporting a saved version.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d1s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d1s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d1s2.parchment.svg" x="76" y="0" width="562" height="405"/>
+            <image class="night" href="../assets/diagrams/ch15/d1s2.dracula.svg" x="76" y="0" width="562" height="405"/>
+            <rect x="25" y="411" width="664" height="78" rx="10" class="atomic"/>
+            <text x="44" y="441" class="key">Primary · 1 TX</text>
+            <text x="669" y="441" class="value" text-anchor="end">directory + head 7 → 8 + quota usage</text>
+            <g class="paired field" text-anchor="start"><text x="44" y="469" class="lang-zh">所有块均已核验并受保护</text><text x="44" y="469" class="lang-en">All blocks verified and pinned</text></g>
+            <text x="669" y="471" class="focus-text" text-anchor="end">COMMIT → Saved v8</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">加入主数据库（Primary），是为了在同一事务中更新目录、版本和配额。成功结果沿 Primary → Metadata → Client 返回。单纯增加无状态 API 实例，仍无法防止两个并发编辑互相覆盖。</span><span class="lang-en">Primary is added because directory, version and quota change transactionally. Success returns Primary → Metadata → Client. More stateless APIs do not solve concurrent edits to one file.</span></figcaption>
@@ -75,11 +107,21 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">谁签发缺块授权？</span><span class="lang-en">Who grants missing-block uploads?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 1083 266" class="board" style="--drawing-width:1083" role="img" aria-labelledby="d1s3t d1s3d">
+          <svg viewBox="0 0 714 510" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s3t d1s3d">
             <title id="d1s3t">谁签发缺块授权？ / Who grants missing-block uploads?</title>
             <desc id="d1s3d">元数据服务更新主库，也调用块服务检查缺块、签发授权；这两条依赖都不传文件字节。 Metadata uses Primary for metadata and the block service for missing-block checks and grants. Neither control edge carries file bytes.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d1s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d1s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d1s3.parchment.svg" x="0" y="15" width="714" height="252"/>
+            <image class="night" href="../assets/diagrams/ch15/d1s3.dracula.svg" x="0" y="15" width="714" height="252"/>
+            <path class="route" d="M433 214 H615 V151 H409 V99" stroke-dasharray="6 4"/>
+            <path class="route" d="M404 106 l5 -7 5 7"/>
+            <text x="521" y="139" class="key" text-anchor="middle">Grant / receipt</text>
+            <path class="rule" d="M25 284 H689 M351 310 V445"/>
+            <g class="paired key" text-anchor="middle"><text x="179" y="326" class="lang-zh">已有引用，且当前有权读取</text><text x="179" y="326" class="lang-en">Readable version reference</text></g>
+            <g class="paired" text-anchor="middle"><text x="179" y="389" class="lang-zh">核对摘要和长度，再保护代际</text><text x="179" y="389" class="lang-en">Verify digest and length, then pin</text></g>
+            <g class="paired failure" text-anchor="middle"><text x="179" y="447" class="lang-zh">只知道摘要不够</text><text x="179" y="447" class="lang-en">Hash alone is not proof</text></g>
+            <g class="paired focus-text" text-anchor="middle"><text x="522" y="326" class="lang-zh">缺块或无复用证明</text><text x="522" y="326" class="lang-en">Missing or no reuse proof</text></g>
+            <g class="paired" text-anchor="middle"><text x="522" y="389" class="lang-zh">先登记上传尝试与租约</text><text x="522" y="389" class="lang-en">Register attempt and lease</text></g>
+            <g class="paired key" text-anchor="middle"><text x="522" y="447" class="lang-zh">再签发单块暂存授权</text><text x="522" y="447" class="lang-en">Grant a staging PUT · 4 MiB</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">再加入块服务（Block svc），负责查询缺块、签发上传授权和核验对象，返回授权或已核验的收据。这些职责不要求它中转全部文件字节；本章假设每块为 4 MiB。</span><span class="lang-en">This stroke adds missing-block lookup, upload grants and verification. Block svc returns grants or verified receipts; it need not proxy all bytes. 4 MiB is this chapter’s assumed block size.</span></figcaption>
@@ -87,11 +129,20 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">文件字节走哪条线？</span><span class="lang-en">Which path carries file bytes?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 1133 362" class="board" style="--drawing-width:1133" role="img" aria-labelledby="d1s4t d1s4d">
+          <svg viewBox="0 0 714 510" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s4t d1s4d">
             <title id="d1s4t">文件字节走哪条线？ / Which path carries file bytes?</title>
             <desc id="d1s4d">同一个客户端收到授权后直接 PUT 到对象存储；元数据服务仍只承载控制流。 The same client sends granted PUTs directly to the object store, bypassing Metadata and the block service.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d1s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d1s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d1s4.parchment.svg" x="0" y="15" width="714" height="252"/>
+            <image class="night" href="../assets/diagrams/ch15/d1s4.dracula.svg" x="0" y="15" width="714" height="252"/>
+            <path class="rule" d="M25 284 H689"/>
+            <text x="25" y="328" class="key">Metadata</text>
+            <text x="689" y="328" class="value" text-anchor="end">20M saves/day ≈ 231.5/s</text>
+            <text x="25" y="374" class="focus-text">Object store</text>
+            <text x="689" y="374" class="value" text-anchor="end">1 PB/day ÷ 86,400 × 8 × 5 ≈ 463 Gb/s</text>
+            <rect x="25" y="408" width="664" height="72" rx="10" class="sheet"/>
+            <text x="45" y="451" class="value">PUT ACK</text>
+            <g class="paired field" text-anchor="middle"><text x="357" y="450" class="lang-zh">只确认暂存字节</text><text x="357" y="450" class="lang-en">Staging bytes only</text></g>
+            <text x="669" y="451" class="failure result" text-anchor="end">≠ Saved</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">标为 direct PUT 的实线从客户端直达对象存储，不经元数据服务或主库；返回的 PUT 收据不等于版本已发布。入站峰值 1 PB/天 ÷ 86,400 × 8 × 5 ≈ 463 Gb/s 由存储接入层承载。15.3 再看暂存块如何核验。</span><span class="lang-en">The direct PUT edge carries missing bytes from the client to the object store, bypassing Metadata and its database. A PUT receipt is not a published version. Peak ingress of 1 PB/day ÷ 86,400 × 8 × 5 ≈ 463 Gb/s lands on storage, not Metadata. Section 15.3 follows verification.</span></figcaption>
@@ -99,11 +150,24 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">谁发布文件版本？</span><span class="lang-en">Who publishes the file version?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 1649 327" class="board" style="--drawing-width:1649" role="img" aria-labelledby="d1s5t d1s5d">
+          <svg viewBox="0 0 714 510" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s5t d1s5d">
             <title id="d1s5t">谁发布文件版本？ / Who publishes the file version?</title>
             <desc id="d1s5d">块服务核验精确对象并在同一元数据主库保护代际；元数据事务确认所有块后才提交 head、变更日志与 outbox。 The block service verifies exact objects and pins generations in the same metadata authority. Only then may Metadata conditionally publish head, change log and outbox together.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d1s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d1s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d1s5.parchment.svg" x="0" y="15" width="714" height="252"/>
+            <image class="night" href="../assets/diagrams/ch15/d1s5.dracula.svg" x="0" y="15" width="714" height="252"/>
+            <path class="route" d="M433 214 H615 V99 m-5 7 5 -7 5 7"/>
+            <text x="524" y="199" class="key" text-anchor="middle">Pin generation</text>
+            <g class="paired" text-anchor="start"><text x="25" y="277" class="lang-zh">按暂存版本 ID 核验字节</text><text x="25" y="277" class="lang-en">Verify bytes by staging version ID</text></g>
+            <path class="route" d="M327 272 H387 m-7 -5 7 5 -7 5"/>
+            <g class="paired" text-anchor="end"><text x="689" y="277" class="lang-zh">确认不可变的最终代际</text><text x="689" y="277" class="lang-en">Confirm immutable final generation</text></g>
+            <rect x="25" y="301" width="664" height="186" rx="10" class="atomic"/>
+            <text x="45" y="337" class="key result">Primary</text>
+            <g class="paired field" text-anchor="end"><text x="669" y="331" class="lang-zh">同一权威库，分两步</text><text x="669" y="331" class="lang-en">Same authority, two steps</text></g>
+            <path class="rule" d="M45 358 H669 M45 417 H669"/>
+            <text x="45" y="393" class="key">Block svc</text>
+            <text x="669" y="393" class="value" text-anchor="end">READY + SessionBlock pin</text>
+            <text x="45" y="458" class="key">Metadata</text>
+            <text x="669" y="458" class="value focus-text" text-anchor="end">CAS head + Change + Outbox</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">实线表示依赖，不表示执行先后。先核验每一块、在同一主库登记 pin，再按条件更新 head、变更日志和 outbox。对象存储管理字节；只有主库的元数据事务才能发布版本。</span><span class="lang-en">Solid lines are dependencies, not a timeline. Verify every block and pin it in the same Primary before a conditional transaction publishes head, change log and outbox. The object store holds bytes; it cannot publish a version.</span></figcaption>
@@ -149,20 +213,45 @@ CREATE TABLE commit_receipt (
 -- File has UNIQUE(tenant,parent,name); Session has at most one result.
 -- No sequence allocates change_seq; the locked ordinary guard row does.</code></pre><div class="bilingual"><div class="lang-zh"><p>上面展示的是关键约束，并非完整 DDL。初始化时，服务端还要限制单文件最多 1,024 块（4 GiB），核对总长度、非末块必须为 4 MiB、末块长度以及空文件规则；文件名唯一性和权限也在同一事务中检查。配额按<strong>所有仍保留版本的逻辑长度之和</strong>计费，包含历史版本和回收站内容，字节去重不会减少这笔账。只有清除保留版本时，才在同一事务中移除引用并扣减用量。</p><p>文件字节先存入 Object store，再由 Primary 发布版本。这样，即使后续元数据提交失败，也只是留下暂存对象；如果倒过来，就可能发布缺块版本。数据库的成功确认还取决于选定的持久化和切主策略，单机事务本身不能承诺跨地域零丢失。对象存储则必须保证确认后的对象可读、最终对象不可变，并满足约定的耐久性；有效对象也不能被另一套未经协调的生命周期规则直接删除。</p></div><div class="lang-en"><p>This is a constraint shape, not complete DDL. Initialization also bounds a file to 1,024 blocks (4 GiB), validates total length, full nonfinal 4 MiB blocks, tail size and empty-file rules. File name uniqueness and permissions share the transaction. Quota charges <strong>the sum of retained versions’ logical lengths</strong>, including history/trash, regardless of dedup. Removing a retained version atomically removes references and its charge.</p><p>Store bytes before metadata publication. Metadata failure then leaves staging; the reverse order exposes missing bytes. Database acknowledgement depends on the chosen durability/promotion policy, not a claim of zero-loss regional failover. Object storage must provide acknowledged readable immutable final objects and its promised durability, with no unrelated lifecycle rule deleting valid content.</p></div></div><h3><span class="lang-zh">为什么不让 API 中转全部字节</span><span class="lang-en">Why avoid proxying all bytes through the API</span></h3><div class="bilingual"><div class="lang-zh"><p>本例入站峰值约为 463 Gb/s。让代理中转字节，便于统一校验、加密和管理入口，但整层容量也要随字节流量增长。直传把带宽压力留在存储接入层，由 API 负责授权、核验和发布。Primary 不可用时，客户端应继续在本地保存；已经签发的上传仍可继续，但不能显示“已保存”。核验服务不可用时也必须等待，不能把客户端进度条当成核验结果。下载时只要缺少一个对象，整版下载就应失败，不能把缺块文件报告为成功。</p></div><div class="lang-en"><p>Peak inbound is about 463 Gb/s. A proxy centralizes validation, encryption and ingress, but its capacity follows bytes. Direct upload leaves throughput at storage ingress while APIs authorize, verify and publish. During a Primary outage, clients save locally; issued uploads may continue without showing Saved. Unavailable verification waits instead of trusting client progress. A missing object fails the version download rather than producing a shorter successful file.</p></div></div>
 </section><section><h2><span class="lang-zh">15.2 · 分块与写时复制：什么条件下可以复用</span><span class="lang-en">15.2 · Chunking and COW: state the reuse conditions</span></h2>
-<figure class="deck d2-deck">
+<figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">顺序是清单的一部分</span><span class="lang-en">Order is part of the manifest</span></p>
         <div class="plot">
-          <svg viewBox="0 0 723 135" class="board manifest-map" style="--drawing-width:723" role="img" aria-labelledby="d2s1t d2s1d">
+          <svg viewBox="0 0 714 446" class="board manifest-map" style="--drawing-width:714" role="img" aria-labelledby="d2s1t d2s1d">
             <title id="d2s1t">顺序是清单的一部分 / Order is part of the manifest</title>
             <desc id="d2s1d">v7 的三个位置依次记录 hA、hB、hC，每块 4 MiB。 The v7 manifest records hA, hB and hC in order, each 4 MiB.</desc>
-            <text x="20" y="30" class="row">清单位置 / Slot</text>
-            <text x="236" y="30" class="axis">0</text>
-            <text x="426" y="30" class="axis">1</text>
-            <text x="615" y="30" class="axis">2</text>
-            <text x="20" y="80" class="row">清单 v7</text>
-            <text x="20" y="104" class="row">Manifest v7</text>
-            <rect x="166" y="59" width="140" height="44" rx="8" class="entry"/><text x="236" y="89">hA</text><rect x="356" y="59" width="140" height="44" rx="8" class="entry"/><text x="426" y="89">hB</text><rect x="545" y="59" width="140" height="44" rx="8" class="entry"/><text x="615" y="89">hC</text>
+            <text x="25" y="34" class="field">Ordinal</text>
+            <text x="219" y="34" class="value" text-anchor="middle">0</text>
+            <text x="405" y="34" class="value" text-anchor="middle">1</text>
+            <text x="591" y="34" class="value" text-anchor="middle">2</text>
+            <text x="25" y="76" class="key">v7</text>
+            <text x="25" y="99" class="field">12 MiB</text>
+            <rect x="136" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="191" y="88" class="value result" text-anchor="middle">hA</text>
+            <text x="254" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="322" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="377" y="88" class="value result" text-anchor="middle">hB</text>
+            <text x="440" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="508" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="563" y="88" class="value result" text-anchor="middle">hC</text>
+            <text x="626" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <path class="rule" d="M136 138 H674"/>
+            <g class="paired field" text-anchor="start"><text x="25" y="178" class="lang-zh">同一文件、相同块集合</text><text x="25" y="178" class="lang-en">Same file, same block set</text></g>
+            <g class="paired focus-text" text-anchor="end"><text x="674" y="178" class="lang-zh">交换位置 0 和 1</text><text x="674" y="178" class="lang-en">Swap slots 0 and 1</text></g>
+            <text x="25" y="270" class="key">Swap</text>
+            <text x="25" y="293" class="field">12 MiB</text>
+            <rect x="136" y="247" width="166" height="56" rx="8" class="marked"/>
+            <text x="191" y="282" class="value result focus-text" text-anchor="middle">hB</text>
+            <text x="254" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="322" y="247" width="166" height="56" rx="8" class="marked"/>
+            <text x="377" y="282" class="value result focus-text" text-anchor="middle">hA</text>
+            <text x="440" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="508" y="247" width="166" height="56" rx="8" class="sheet"/>
+            <text x="563" y="282" class="value result" text-anchor="middle">hC</text>
+            <text x="626" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <path class="rule" d="M25 335 H689"/>
+            <text x="357" y="370" class="value result" text-anchor="middle">[hA, hB, hC] ≠ [hB, hA, hC]</text>
+            <g class="paired failure" text-anchor="middle"><text x="357" y="407" class="lang-zh">顺序变了，文件内容和清单摘要都变了</text><text x="357" y="407" class="lang-en">Different order, different bytes and manifest digest</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">每个版本先用一份有序块清单描述。[hA, hB, hC] 的顺序、长度和文件标识共同定义逻辑文件；即使块的集合相同，只要顺序不同，文件内容就不同。</span><span class="lang-en">A version begins as an ordered list. Order, lengths and file identity define the logical file; the same set in a different order is not the same content.</span></figcaption>
@@ -170,24 +259,46 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">每个位置引用哪一块？</span><span class="lang-en">Which block does each slot reference?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 723 243" class="board manifest-map" style="--drawing-width:723" role="img" aria-labelledby="d2s2t d2s2d">
+          <svg viewBox="0 0 714 446" class="board manifest-map" style="--drawing-width:714" role="img" aria-labelledby="d2s2t d2s2d">
             <title id="d2s2t">每个位置引用哪一块？ / Which block does each slot reference?</title>
             <desc id="d2s2d">三个位置分别引用三个已核验代际。竖箭头表示内容引用，不是下载请求。 Each manifest slot references a verified generation. Vertical arrows are references, not downloads.</desc>
-            <text x="20" y="30" class="row">清单位置 / Slot</text>
-            <text x="236" y="30" class="axis">0</text>
-            <text x="426" y="30" class="axis">1</text>
-            <text x="615" y="30" class="axis">2</text>
-            <text x="20" y="80" class="row">清单 v7</text>
-            <text x="20" y="104" class="row">Manifest v7</text>
-            <rect x="166" y="59" width="140" height="44" rx="8" class="entry"/><text x="236" y="89">hA</text><rect x="356" y="59" width="140" height="44" rx="8" class="entry"/><text x="426" y="89">hB</text><rect x="545" y="59" width="140" height="44" rx="8" class="entry"/><text x="615" y="89">hC</text>
-            <text x="20" y="185" class="row">已核验块</text>
-            <text x="20" y="211" class="row">Verified blocks</text>
-            <rect x="201" y="165" width="70" height="55" rx="8" class="block"/><text x="236" y="200" class="block-id">hA</text>
-            <rect x="349" y="165" width="70" height="55" rx="8" class="block"/><text x="384" y="200" class="block-id">hB</text>
-            <rect x="580" y="165" width="70" height="55" rx="8" class="block"/><text x="615" y="200" class="block-id">hC</text>
-            <path d="M236 104 V157" class="ref"/><path d="M231 156 L236 164 L241 156 Z" class="point"/>
-            <path d="M384 104 V157" class="ref"/><path d="M379 156 L384 164 L389 156 Z" class="point"/>
-            <path d="M615 104 V157" class="ref"/><path d="M610 156 L615 164 L620 156 Z" class="point"/>
+            <text x="25" y="34" class="field">Ordinal</text>
+            <text x="219" y="34" class="value" text-anchor="middle">0</text>
+            <text x="405" y="34" class="value" text-anchor="middle">1</text>
+            <text x="591" y="34" class="value" text-anchor="middle">2</text>
+            <text x="25" y="76" class="key">v7</text>
+            <text x="25" y="99" class="field">12 MiB</text>
+            <rect x="136" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="191" y="88" class="value result" text-anchor="middle">hA</text>
+            <text x="254" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="322" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="377" y="88" class="value result" text-anchor="middle">hB</text>
+            <text x="440" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="508" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="563" y="88" class="value result" text-anchor="middle">hC</text>
+            <text x="626" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <g class="paired key" text-anchor="start"><text x="25" y="171" class="lang-zh">已核验代际</text><text x="25" y="171" class="lang-en">Verified</text></g>
+            <text x="25" y="200" class="field">READY</text>
+            <rect x="153" y="148" width="132" height="60" rx="8" class="record"/>
+            <text x="219" y="173" class="key" text-anchor="middle">hA</text>
+            <text x="219" y="196" class="value" text-anchor="middle">gA</text>
+            <rect x="324" y="148" width="76" height="60" rx="8" class="record"/>
+            <text x="362" y="173" class="key" text-anchor="middle">hB</text>
+            <text x="362" y="196" class="value" text-anchor="middle">gB</text>
+            <rect x="525" y="148" width="132" height="60" rx="8" class="record"/>
+            <text x="591" y="173" class="key" text-anchor="middle">hC</text>
+            <text x="591" y="196" class="value" text-anchor="middle">gC</text>
+            <path class="route" d="M219 110 V145 m-5 -7 l5 7 5 -7"/>
+            <path class="route" d="M362 110 V145 m-5 -7 l5 7 5 -7"/>
+            <path class="route" d="M591 110 V145 m-5 -7 l5 7 5 -7"/>
+            <text x="25" y="268" class="key">VersionBlock</text>
+            <text x="674" y="268" class="value focus-text" text-anchor="end">(tenant, file, v7, 1) → gB</text>
+            <path class="rule" d="M25 299 H689"/>
+            <text x="25" y="337" class="value">hB</text>
+            <text x="674" y="337" class="value" text-anchor="end">(tenant, SHA-256, length)</text>
+            <text x="25" y="378" class="value">gB</text>
+            <g class="paired key" text-anchor="end"><text x="674" y="376" class="lang-zh">固定代际，下载仍须授权</text><text x="674" y="376" class="lang-en">Fixed generation; reads still require permission</text></g>
+            <text x="674" y="422" class="result" text-anchor="end">3 × 4 MiB = 12 MiB</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">竖箭头是位置到已核验块的引用，不是下载请求。hA 等是逻辑摘要，版本引用固定到具体物理代际；读取时仍要取得授权。本例 3 × 4 MiB = 12 MiB。</span><span class="lang-en">Vertical arrows are references, not download requests. hA and its peers denote logical digests; each version pins a specific physical generation. Reading still needs authorization. Here 3 × 4 MiB = 12 MiB.</span></figcaption>
@@ -195,29 +306,58 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">改动中间块不改旧版本</span><span class="lang-en">Changing the middle block preserves v7</span></p>
         <div class="plot">
-          <svg viewBox="0 0 723 345" class="board manifest-map" style="--drawing-width:723" role="img" aria-labelledby="d2s3t d2s3d">
+          <svg viewBox="0 0 714 446" class="board manifest-map" style="--drawing-width:714" role="img" aria-labelledby="d2s3t d2s3d">
             <title id="d2s3t">改动中间块不改旧版本 / Changing the middle block preserves v7</title>
             <desc id="d2s3d">v8 的中间位置改为 hD；v7 仍引用原有 hB，两块的字节各自不可变。 The middle slot in v8 points to new hD. v7 still points to its unchanged hB.</desc>
-            <text x="20" y="30" class="row">清单位置 / Slot</text>
-            <text x="236" y="30" class="axis">0</text>
-            <text x="426" y="30" class="axis">1</text>
-            <text x="615" y="30" class="axis">2</text>
-            <text x="20" y="80" class="row">清单 v7</text>
-            <text x="20" y="104" class="row">Manifest v7</text>
-            <rect x="166" y="59" width="140" height="44" rx="8" class="entry"/><text x="236" y="89">hA</text><rect x="356" y="59" width="140" height="44" rx="8" class="entry"/><text x="426" y="89">hB</text><rect x="545" y="59" width="140" height="44" rx="8" class="entry"/><text x="615" y="89">hC</text>
-            <text x="20" y="185" class="row">已核验块</text>
-            <text x="20" y="211" class="row">Verified blocks</text>
-            <rect x="201" y="165" width="70" height="55" rx="8" class="block"/><text x="236" y="200" class="block-id">hA</text>
-            <rect x="349" y="165" width="70" height="55" rx="8" class="block"/><text x="384" y="200" class="block-id">hB</text>
-            <rect x="580" y="165" width="70" height="55" rx="8" class="block"/><text x="615" y="200" class="block-id">hC</text>
-            <rect x="433" y="165" width="70" height="55" rx="8" class="block"/><text x="468" y="200" class="block-id">hD</text>
-            <path d="M236 104 V157" class="ref"/><path d="M231 156 L236 164 L241 156 Z" class="point"/>
-            <path d="M384 104 V157" class="ref"/><path d="M379 156 L384 164 L389 156 Z" class="point"/>
-            <path d="M615 104 V157" class="ref"/><path d="M610 156 L615 164 L620 156 Z" class="point"/>
-            <text x="20" y="303" class="row">清单 v8</text>
-            <text x="20" y="327" class="row">Manifest v8</text>
-            <rect x="166" y="280" width="140" height="44" rx="8" class="entry"/><text x="236" y="310">hA</text><rect x="356" y="280" width="140" height="44" rx="8" class="entry edited"/><text x="426" y="310">hD</text><rect x="545" y="280" width="140" height="44" rx="8" class="entry"/><text x="615" y="310">hC</text>
-            <path d="M468 280 V228" class="ref"/><path d="M463 229 L468 221 L473 229 Z" class="point"/>
+            <text x="25" y="34" class="field">Ordinal</text>
+            <text x="219" y="34" class="value" text-anchor="middle">0</text>
+            <text x="405" y="34" class="value" text-anchor="middle">1</text>
+            <text x="591" y="34" class="value" text-anchor="middle">2</text>
+            <text x="25" y="76" class="key">v7</text>
+            <text x="25" y="99" class="field">12 MiB</text>
+            <rect x="136" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="191" y="88" class="value result" text-anchor="middle">hA</text>
+            <text x="254" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="322" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="377" y="88" class="value result" text-anchor="middle">hB</text>
+            <text x="440" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="508" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="563" y="88" class="value result" text-anchor="middle">hC</text>
+            <text x="626" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <g class="paired key" text-anchor="start"><text x="25" y="171" class="lang-zh">已核验代际</text><text x="25" y="171" class="lang-en">Verified</text></g>
+            <text x="25" y="200" class="field">READY</text>
+            <rect x="153" y="148" width="132" height="60" rx="8" class="record"/>
+            <text x="219" y="173" class="key" text-anchor="middle">hA</text>
+            <text x="219" y="196" class="value" text-anchor="middle">gA</text>
+            <rect x="324" y="148" width="76" height="60" rx="8" class="record"/>
+            <text x="362" y="173" class="key" text-anchor="middle">hB</text>
+            <text x="362" y="196" class="value" text-anchor="middle">gB</text>
+            <rect x="410" y="148" width="76" height="60" rx="8" class="marked"/>
+            <text x="448" y="173" class="focus-text" text-anchor="middle">hD</text>
+            <text x="448" y="196" class="value" text-anchor="middle">gD</text>
+            <rect x="525" y="148" width="132" height="60" rx="8" class="record"/>
+            <text x="591" y="173" class="key" text-anchor="middle">hC</text>
+            <text x="591" y="196" class="value" text-anchor="middle">gC</text>
+            <path class="route" d="M219 110 V145 m-5 -7 l5 7 5 -7"/>
+            <path class="route" d="M362 110 V145 m-5 -7 l5 7 5 -7"/>
+            <path class="route" d="M591 110 V145 m-5 -7 l5 7 5 -7"/>
+            <text x="25" y="270" class="key">v8</text>
+            <text x="25" y="293" class="field">12 MiB</text>
+            <rect x="136" y="247" width="166" height="56" rx="8" class="sheet"/>
+            <text x="191" y="282" class="value result" text-anchor="middle">hA</text>
+            <text x="254" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="322" y="247" width="166" height="56" rx="8" class="marked"/>
+            <text x="377" y="282" class="value result focus-text" text-anchor="middle">hD</text>
+            <text x="440" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="508" y="247" width="166" height="56" rx="8" class="sheet"/>
+            <text x="563" y="282" class="value result" text-anchor="middle">hC</text>
+            <text x="626" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <path class="active-ref" d="M448 246 V211 m-5 7 l5 -7 5 7"/>
+            <path class="rule" d="M25 330 H689"/>
+            <g class="paired key" text-anchor="start"><text x="25" y="367" class="lang-zh">中间块等长修改，边界不变</text><text x="25" y="367" class="lang-en">Same-length edit, same boundaries</text></g>
+            <text x="689" y="369" class="result focus-text" text-anchor="end">hB → hD    +4 MiB</text>
+            <g class="paired field" text-anchor="start"><text x="25" y="415" class="lang-zh">头部插入会移动定长分块边界</text><text x="25" y="415" class="lang-en">Prefix insertion shifts fixed block boundaries</text></g>
+            <text x="689" y="415" class="value" text-anchor="end">v7 → gB</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">客户端只对中间块作等长修改，生成 hD，旧块 hB 仍供 v7 使用。因为块的位置和边界都没有变化，本例只新增 4 MiB；在文件头插入字节就不满足这个条件。</span><span class="lang-en">A same-length edit in the middle block creates hD; hB remains for v7. Positions and boundaries are unchanged, so this example adds only 4 MiB. A prefix insertion does not meet that condition.</span></figcaption>
@@ -225,31 +365,60 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">两份完整清单共享两块</span><span class="lang-en">Two full manifests share two blocks</span></p>
         <div class="plot">
-          <svg viewBox="0 0 723 345" class="board manifest-map" style="--drawing-width:723" role="img" aria-labelledby="d2s4t d2s4d">
+          <svg viewBox="0 0 714 446" class="board manifest-map" style="--drawing-width:714" role="img" aria-labelledby="d2s4t d2s4d">
             <title id="d2s4t">两份完整清单共享两块 / Two full manifests share two blocks</title>
             <desc id="d2s4d">v7 与 v8 的位置 0、2 各自指向同一个已核验代际，恢复任一版本都不依赖补丁。 Slots 0 and 2 of both versions point to the same verified generations. Neither manifest requires patch replay.</desc>
-            <text x="20" y="30" class="row">清单位置 / Slot</text>
-            <text x="236" y="30" class="axis">0</text>
-            <text x="426" y="30" class="axis">1</text>
-            <text x="615" y="30" class="axis">2</text>
-            <text x="20" y="80" class="row">清单 v7</text>
-            <text x="20" y="104" class="row">Manifest v7</text>
-            <rect x="166" y="59" width="140" height="44" rx="8" class="entry"/><text x="236" y="89">hA</text><rect x="356" y="59" width="140" height="44" rx="8" class="entry"/><text x="426" y="89">hB</text><rect x="545" y="59" width="140" height="44" rx="8" class="entry"/><text x="615" y="89">hC</text>
-            <text x="20" y="185" class="row">已核验块</text>
-            <text x="20" y="211" class="row">Verified blocks</text>
-            <rect x="201" y="165" width="70" height="55" rx="8" class="block"/><text x="236" y="200" class="block-id">hA</text>
-            <rect x="349" y="165" width="70" height="55" rx="8" class="block"/><text x="384" y="200" class="block-id">hB</text>
-            <rect x="580" y="165" width="70" height="55" rx="8" class="block"/><text x="615" y="200" class="block-id">hC</text>
-            <rect x="433" y="165" width="70" height="55" rx="8" class="block"/><text x="468" y="200" class="block-id">hD</text>
-            <path d="M236 104 V157" class="ref"/><path d="M231 156 L236 164 L241 156 Z" class="point"/>
-            <path d="M384 104 V157" class="ref"/><path d="M379 156 L384 164 L389 156 Z" class="point"/>
-            <path d="M615 104 V157" class="ref"/><path d="M610 156 L615 164 L620 156 Z" class="point"/>
-            <text x="20" y="303" class="row">清单 v8</text>
-            <text x="20" y="327" class="row">Manifest v8</text>
-            <rect x="166" y="280" width="140" height="44" rx="8" class="entry"/><text x="236" y="310">hA</text><rect x="356" y="280" width="140" height="44" rx="8" class="entry edited"/><text x="426" y="310">hD</text><rect x="545" y="280" width="140" height="44" rx="8" class="entry"/><text x="615" y="310">hC</text>
-            <path d="M468 280 V228" class="ref"/><path d="M463 229 L468 221 L473 229 Z" class="point"/>
-            <path d="M236 280 V228" class="ref"/><path d="M231 229 L236 221 L241 229 Z" class="point"/>
-            <path d="M615 280 V228" class="ref"/><path d="M610 229 L615 221 L620 229 Z" class="point"/>
+            <text x="25" y="34" class="field">Ordinal</text>
+            <text x="219" y="34" class="value" text-anchor="middle">0</text>
+            <text x="405" y="34" class="value" text-anchor="middle">1</text>
+            <text x="591" y="34" class="value" text-anchor="middle">2</text>
+            <text x="25" y="76" class="key">v7</text>
+            <text x="25" y="99" class="field">12 MiB</text>
+            <rect x="136" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="191" y="88" class="value result" text-anchor="middle">hA</text>
+            <text x="254" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="322" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="377" y="88" class="value result" text-anchor="middle">hB</text>
+            <text x="440" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="508" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="563" y="88" class="value result" text-anchor="middle">hC</text>
+            <text x="626" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <g class="paired key" text-anchor="start"><text x="25" y="171" class="lang-zh">已核验代际</text><text x="25" y="171" class="lang-en">Verified</text></g>
+            <text x="25" y="200" class="field">READY</text>
+            <rect x="153" y="148" width="132" height="60" rx="8" class="record"/>
+            <text x="219" y="173" class="key" text-anchor="middle">hA</text>
+            <text x="219" y="196" class="value" text-anchor="middle">gA</text>
+            <rect x="324" y="148" width="76" height="60" rx="8" class="record"/>
+            <text x="362" y="173" class="key" text-anchor="middle">hB</text>
+            <text x="362" y="196" class="value" text-anchor="middle">gB</text>
+            <rect x="410" y="148" width="76" height="60" rx="8" class="record"/>
+            <text x="448" y="173" class="key" text-anchor="middle">hD</text>
+            <text x="448" y="196" class="value" text-anchor="middle">gD</text>
+            <rect x="525" y="148" width="132" height="60" rx="8" class="record"/>
+            <text x="591" y="173" class="key" text-anchor="middle">hC</text>
+            <text x="591" y="196" class="value" text-anchor="middle">gC</text>
+            <path class="route" d="M219 110 V145 m-5 -7 l5 7 5 -7"/>
+            <path class="route" d="M362 110 V145 m-5 -7 l5 7 5 -7"/>
+            <path class="route" d="M591 110 V145 m-5 -7 l5 7 5 -7"/>
+            <text x="25" y="270" class="key">v8</text>
+            <text x="25" y="293" class="field">12 MiB</text>
+            <rect x="136" y="247" width="166" height="56" rx="8" class="marked"/>
+            <text x="191" y="282" class="value result focus-text" text-anchor="middle">hA</text>
+            <text x="254" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="322" y="247" width="166" height="56" rx="8" class="sheet"/>
+            <text x="377" y="282" class="value result" text-anchor="middle">hD</text>
+            <text x="440" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="508" y="247" width="166" height="56" rx="8" class="marked"/>
+            <text x="563" y="282" class="value result focus-text" text-anchor="middle">hC</text>
+            <text x="626" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <path class="route" d="M448 246 V211 m-5 7 l5 -7 5 7"/>
+            <path class="active-ref" d="M219 246 V211 m-5 7 l5 -7 5 7"/>
+            <path class="active-ref" d="M591 246 V211 m-5 7 l5 -7 5 7"/>
+            <path class="rule" d="M25 330 H689"/>
+            <g class="paired key" text-anchor="start"><text x="25" y="365" class="lang-zh">经授权，两端复用原代际</text><text x="25" y="365" class="lang-en">Authorized reuse at both ends</text></g>
+            <text x="689" y="367" class="value result" text-anchor="end">gA + gC</text>
+            <g class="paired field" text-anchor="start"><text x="25" y="411" class="lang-zh">读取 v8 不重放 v7</text><text x="25" y="411" class="lang-en">No v7 patch replay</text></g>
+            <text x="689" y="411" class="value" text-anchor="end">v8 = [gA, gD, gC]</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">v8 复用 hA、hC 后，仍有一份完整清单，恢复时无须从 v7 重放补丁。这就是写时复制（COW）：省下的是重复的大块字节，每个版本仍需保存自己的清单。</span><span class="lang-en">Adding shared references makes v8 a complete manifest, with no patch replay from v7. Every version still stores its list; the saving is in large block bytes, not zero-cost metadata.</span></figcaption>
@@ -257,48 +426,109 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">逻辑 24 MiB，唯一块 16 MiB</span><span class="lang-en">24 MiB logical, 16 MiB distinct</span></p>
         <div class="plot">
-          <svg viewBox="0 0 723 425" class="board manifest-map" style="--drawing-width:723" role="img" aria-labelledby="d2s5t d2s5d">
+          <svg viewBox="0 0 714 446" class="board manifest-map" style="--drawing-width:714" role="img" aria-labelledby="d2s5t d2s5d">
             <title id="d2s5t">逻辑 24 MiB，唯一块 16 MiB / 24 MiB logical, 16 MiB distinct</title>
             <desc id="d2s5d">两份 12 MiB 清单共同引用四份 4 MiB 字节；未计元数据和冗余，省下 8 MiB。 Two 12 MiB manifests refer to four distinct 4 MiB blocks, saving 8 MiB before metadata and redundancy.</desc>
-            <text x="20" y="30" class="row">清单位置 / Slot</text>
-            <text x="236" y="30" class="axis">0</text>
-            <text x="426" y="30" class="axis">1</text>
-            <text x="615" y="30" class="axis">2</text>
-            <text x="20" y="80" class="row">清单 v7</text>
-            <text x="20" y="104" class="row">Manifest v7</text>
-            <rect x="166" y="59" width="140" height="44" rx="8" class="entry"/><text x="236" y="89">hA</text><rect x="356" y="59" width="140" height="44" rx="8" class="entry"/><text x="426" y="89">hB</text><rect x="545" y="59" width="140" height="44" rx="8" class="entry"/><text x="615" y="89">hC</text>
-            <text x="20" y="185" class="row">已核验块</text>
-            <text x="20" y="211" class="row">Verified blocks</text>
-            <rect x="201" y="165" width="70" height="55" rx="8" class="block"/><text x="236" y="200" class="block-id">hA</text>
-            <rect x="349" y="165" width="70" height="55" rx="8" class="block"/><text x="384" y="200" class="block-id">hB</text>
-            <rect x="580" y="165" width="70" height="55" rx="8" class="block"/><text x="615" y="200" class="block-id">hC</text>
-            <rect x="433" y="165" width="70" height="55" rx="8" class="block"/><text x="468" y="200" class="block-id">hD</text>
-            <path d="M236 104 V157" class="ref"/><path d="M231 156 L236 164 L241 156 Z" class="point"/>
-            <path d="M384 104 V157" class="ref"/><path d="M379 156 L384 164 L389 156 Z" class="point"/>
-            <path d="M615 104 V157" class="ref"/><path d="M610 156 L615 164 L620 156 Z" class="point"/>
-            <text x="20" y="303" class="row">清单 v8</text>
-            <text x="20" y="327" class="row">Manifest v8</text>
-            <rect x="166" y="280" width="140" height="44" rx="8" class="entry"/><text x="236" y="310">hA</text><rect x="356" y="280" width="140" height="44" rx="8" class="entry edited"/><text x="426" y="310">hD</text><rect x="545" y="280" width="140" height="44" rx="8" class="entry"/><text x="615" y="310">hC</text>
-            <path d="M468 280 V228" class="ref"/><path d="M463 229 L468 221 L473 229 Z" class="point"/>
-            <path d="M236 280 V228" class="ref"/><path d="M231 229 L236 221 L241 229 Z" class="point"/>
-            <path d="M615 280 V228" class="ref"/><path d="M610 229 L615 221 L620 229 Z" class="point"/>
-            <rect x="18" y="353" width="685" height="55" rx="8" class="count"/>
-            <text x="360" y="388">24 MiB logical − 8 MiB shared = 16 MiB distinct</text>
+            <text x="25" y="34" class="field">Ordinal</text>
+            <text x="219" y="34" class="value" text-anchor="middle">0</text>
+            <text x="405" y="34" class="value" text-anchor="middle">1</text>
+            <text x="591" y="34" class="value" text-anchor="middle">2</text>
+            <text x="25" y="76" class="key">v7</text>
+            <text x="25" y="99" class="field">12 MiB</text>
+            <rect x="136" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="191" y="88" class="value result" text-anchor="middle">hA</text>
+            <text x="254" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="322" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="377" y="88" class="value result" text-anchor="middle">hB</text>
+            <text x="440" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="508" y="53" width="166" height="56" rx="8" class="sheet"/>
+            <text x="563" y="88" class="value result" text-anchor="middle">hC</text>
+            <text x="626" y="87" class="field" text-anchor="middle">4 MiB</text>
+            <g class="paired key" text-anchor="start"><text x="25" y="171" class="lang-zh">已核验代际</text><text x="25" y="171" class="lang-en">Verified</text></g>
+            <text x="25" y="200" class="field">READY</text>
+            <rect x="153" y="148" width="132" height="60" rx="8" class="record"/>
+            <text x="219" y="173" class="key" text-anchor="middle">hA</text>
+            <text x="219" y="196" class="value" text-anchor="middle">gA</text>
+            <rect x="324" y="148" width="76" height="60" rx="8" class="record"/>
+            <text x="362" y="173" class="key" text-anchor="middle">hB</text>
+            <text x="362" y="196" class="value" text-anchor="middle">gB</text>
+            <rect x="410" y="148" width="76" height="60" rx="8" class="record"/>
+            <text x="448" y="173" class="key" text-anchor="middle">hD</text>
+            <text x="448" y="196" class="value" text-anchor="middle">gD</text>
+            <rect x="525" y="148" width="132" height="60" rx="8" class="record"/>
+            <text x="591" y="173" class="key" text-anchor="middle">hC</text>
+            <text x="591" y="196" class="value" text-anchor="middle">gC</text>
+            <path class="route" d="M219 110 V145 m-5 -7 l5 7 5 -7"/>
+            <path class="route" d="M362 110 V145 m-5 -7 l5 7 5 -7"/>
+            <path class="route" d="M591 110 V145 m-5 -7 l5 7 5 -7"/>
+            <text x="25" y="270" class="key">v8</text>
+            <text x="25" y="293" class="field">12 MiB</text>
+            <rect x="136" y="247" width="166" height="56" rx="8" class="sheet"/>
+            <text x="191" y="282" class="value result" text-anchor="middle">hA</text>
+            <text x="254" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="322" y="247" width="166" height="56" rx="8" class="sheet"/>
+            <text x="377" y="282" class="value result" text-anchor="middle">hD</text>
+            <text x="440" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <rect x="508" y="247" width="166" height="56" rx="8" class="sheet"/>
+            <text x="563" y="282" class="value result" text-anchor="middle">hC</text>
+            <text x="626" y="281" class="field" text-anchor="middle">4 MiB</text>
+            <path class="route" d="M448 246 V211 m-5 7 l5 -7 5 7"/>
+            <path class="route" d="M219 246 V211 m-5 7 l5 -7 5 7"/>
+            <path class="route" d="M591 246 V211 m-5 7 l5 -7 5 7"/>
+            <text x="25" y="351" class="field">Logical</text>
+            <rect x="138" y="330" width="348" height="28" rx="5" class="sheet"/>
+            <path class="rule" d="M196 330 v28 M254 330 v28 M312 330 v28 M370 330 v28 M428 330 v28"/>
+            <text x="167" y="350" class="field" text-anchor="middle">hA</text>
+            <text x="225" y="350" class="field" text-anchor="middle">hB</text>
+            <text x="283" y="350" class="field" text-anchor="middle">hC</text>
+            <text x="341" y="350" class="field" text-anchor="middle">hA</text>
+            <text x="399" y="350" class="field" text-anchor="middle">hD</text>
+            <text x="457" y="350" class="field" text-anchor="middle">hC</text>
+            <text x="689" y="351" class="value" text-anchor="end">24 MiB</text>
+            <text x="25" y="390" class="key">Distinct</text>
+            <rect x="138" y="369" width="232" height="28" rx="5" class="record"/>
+            <path class="rule" d="M196 369 v28 M254 369 v28 M312 369 v28"/>
+            <text x="167" y="389" class="field" text-anchor="middle">hA</text>
+            <text x="225" y="389" class="field" text-anchor="middle">hB</text>
+            <text x="283" y="389" class="field" text-anchor="middle">hC</text>
+            <text x="341" y="389" class="field" text-anchor="middle">hD</text>
+            <rect x="370" y="369" width="116" height="28" rx="5" class="marked"/>
+            <text x="428" y="389" class="focus-text" text-anchor="middle">−8 MiB</text>
+            <text x="689" y="390" class="value key" text-anchor="end">12 + 4 = 16 MiB</text>
+            <g class="paired field" text-anchor="start"><text x="25" y="424" class="lang-zh">只计块字节</text><text x="25" y="424" class="lang-en">Block bytes only</text></g>
+            <text x="689" y="428" class="result focus-text" text-anchor="end">8 / 24 ≈ 33.3%</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">两份版本的逻辑长度合计 24 MiB，唯一块只占 12 + 4 = 16 MiB，因此节省 8/24 ≈ 33.3%。这里仅统计块字节，没有计入清单、索引、冗余和未完成会话。</span><span class="lang-en">The two logical versions total 24 MiB, but unique blocks are 12 + 4 = 16 MiB: 8/24 ≈ 33.3% saved. Manifests, indexes, redundancy and unfinished sessions are excluded.</span></figcaption>
       </div>
     </figure><h3><span class="lang-zh">分清内容标识和物理对象的代际</span><span class="lang-en">Separate content identity from physical generations</span></h3><div class="bilingual"><div class="lang-zh"><p><strong>本章用 <code>(tenant,SHA256,length)</code> 标识逻辑内容，物理地址另外带上永不复用的代际标识 generation。</strong>图中的 hA、hB 是逻辑内容引用，需要通过目录找到已核验的物理对象。版本清单保留块的顺序与长度，VersionBlock 则固定引用具体代际。父版本只记录编辑来源，读取 v8 不必重放 v7。空文件使用空列表，总长度为 0；清单摘要包含块序号、块长度和总长度，因此调换顺序也会改变摘要。</p><p>Venti 原论文介绍了按内容摘要命名、不可变块和共享机制，本章没有照搬它当年的哈希选型。<a href="#ref-1">[1]</a> Dropbox 公开的 content_hash 算法按 4,194,304 B 分块，对每块计算 SHA-256，再拼接这些<strong>二进制</strong>摘要并计算一次 SHA-256。这是整文件校验 API，不能据此推断其内部去重布局。<a href="#ref-2">[2]</a> 本章用于独立块的摘要键，与最终聚合摘要也不是同一个键。</p></div><div class="lang-en"><p><strong>The logical key is <code>(tenant,SHA256,length)</code>; physical addresses add a never-reused generation.</strong> hA/hB in the diagram name logical content mapped to verified objects. Manifests retain order and length; VersionBlock freezes generations. Parent versions record ancestry, without patch replay. Empty files use an empty list and zero length. The manifest digest includes ordinals, lengths and total size, preventing reordered intent.</p><p>Venti describes digest naming, immutable blocks and sharing; its historical hash choice is not adopted. <a href="#ref-1">[1]</a> Dropbox content_hash uses 4,194,304-byte blocks, SHA-256 per block, then SHA-256 over concatenated <strong>binary</strong> digests. It verifies whole files without promising an internal dedup layout. <a href="#ref-2">[2]</a> This design’s block keys differ from that aggregate digest.</p></div></div><h3><span class="lang-zh">先证明有权复用，才能跳过上传</span><span class="lang-en">Authorize adoption before skipping upload</span></h3><div class="bilingual"><div class="lang-zh"><p><strong>即使属于同一租户，知道摘要也不代表有权引用别人的私有块。</strong>要跳过上传，调用者必须证明：自己当前有权读取某个已提交版本，而该版本中确实包含对应块引用。否则，调用者仍须把实际字节上传到自己的暂存区，由服务端核验。查询缺块时，也不能向无权访问的人透露“别人已经存有这个摘要”。权限撤销、登记 pin 和提交版本都通过同一 guard 协调，提交时还要重新核对复用证明。内容摘要始终不能当作下载凭证。</p><p>本章假设 SHA-256 碰撞难以构造，但服务端仍要逐块核对长度和摘要。发现疑似碰撞或损坏时，应告警并隔离对象，不能覆盖已有字节。默认只在租户内去重；跨租户去重还涉及内容是否存在的信息泄露和密钥边界，需要另行设计。</p></div><div class="lang-en"><p><strong>A same-tenant hash does not authorize adopting another private block.</strong> Skipping upload requires a currently readable committed version containing that reference. Otherwise upload actual bytes to private staging for service verification. Missing-block lookup must not disclose an unauthorized content-existence hit. Revocation, pinning and commit share the guard; commit rechecks reuse permissions. Digests never serve as download credentials.</p><p>This assumes SHA-256 collisions are infeasible to construct, while validating both digest and length. Suspected collision/corruption quarantines content instead of overwriting bytes. Default dedup stays within a tenant; cross-tenant existence and key boundaries require separate design.</p></div></div><h3><span class="lang-zh">写时复制能省多少，取决于分块边界和修改范围</span><span class="lang-en">COW savings depend on boundaries and locality</span></h3><div class="bilingual"><div class="lang-zh"><p>假设三块各为 4 MiB，v7=[hA,hB,hC]，v8 只把中间块等长改为 hD。两版逻辑长度共 24 MiB，唯一块为 16 MiB，节省 33.3%。块大小还会影响元数据和请求量：1 GiB 文件包含 256 个 4 MiB 块，仅每块 32 B 的摘要就占 8 KiB；改用 64 KiB 块后，会变成 16,384 块，摘要占 512 KiB，请求数增至 64 倍。小块能减少局部修改需要重传的数据，大块则能减少请求和索引开销。</p><p>在文件头插入字节会移动定长分块的边界，压缩或加密也可能让局部修改影响后续大量字节。按内容分块（CDC）用内容决定边界，通常能在插入后重新找到对应边界，restic 文档解释了这一机制。<a href="#ref-3">[3]</a> 但它仍需扫描数据和计算摘要，消耗 CPU，不能保证任何修改都只需上传一块。</p></div><div class="lang-en"><p>With three 4 MiB blocks, v7=[hA,hB,hC] and a same-length middle edit to hD total 24 MiB logically but 16 MiB uniquely, saving 33.3%. A 1 GiB file has 256 blocks; 32-byte digests alone need 8 KiB. At 64 KiB there are 16,384 blocks and 512 KiB of digests, with 64 times the requests. Small blocks reduce edit amplification; large blocks reduce operations and indexing.</p><p>Prefix insertion shifts fixed boundaries, while compression/encryption may spread edits. CDC selects content boundaries and can usually resynchronize after insertion, as restic explains. <a href="#ref-3">[3]</a> It still costs scanning and hashing and does not guarantee one block per edit.</p></div></div>
 </section><section><h2><span class="lang-zh">15.3 · 断点续传：超时后先向服务端确认状态</span><span class="lang-en">15.3 · Resume: reconcile after a timeout</span></h2>
-<figure class="deck d2-deck">
+<figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">先取得持久会话 u42</span><span class="lang-en">Start with durable session u42</span></p>
         <div class="plot">
-          <svg viewBox="0 0 442 372" class="board" style="--drawing-width:442" role="img" aria-labelledby="d3s1t d3s1d">
+          <svg viewBox="0 0 714 552" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s1t d3s1d">
             <title id="d3s1t">先取得持久会话 u42 / Start with durable session u42</title>
             <desc id="d3s1d">1 GiB 新文件分成 256 块。块服务为已冻结的清单返回会话 u42 和限定上传授权。 For a 1 GiB file of 256 blocks, the block service returns durable u42 and scoped grants bound to its frozen manifest.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d3s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d3s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d3s1.parchment.svg" x="0" y="10" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch15/d3s1.dracula.svg" x="0" y="10" width="714" height="106"/>
+            <path class="route" d="M593 93 V149 H121 V93" stroke-dasharray="6 4"/>
+            <path class="route" d="M116 100 l5 -7 5 7"/>
+            <text x="357" y="137" class="key" text-anchor="middle">u42 + scoped grants</text>
+            <text x="25" y="204" class="result key">Session u42</text>
+            <text x="689" y="204" class="value" text-anchor="end">1 GiB = 256 × 4 MiB</text>
+            <rect x="25" y="227" width="664" height="154" rx="10" class="sheet"/>
+            <path class="rule" d="M25 278 H689 M25 330 H689"/>
+            <text x="45" y="260" class="field">Scope</text>
+            <text x="669" y="260" class="value" text-anchor="end">tenant · owner · file_id · base</text>
+            <text x="45" y="311" class="field">Frozen manifest</text>
+            <text x="669" y="311" class="value" text-anchor="end">ordered [digest, length] × 256</text>
+            <text x="45" y="363" class="field">Session</text>
+            <text x="669" y="363" class="value focus-text" text-anchor="end">OPEN · 24 h</text>
+            <text x="25" y="427" class="key">Grant</text>
+            <text x="689" y="427" class="value" text-anchor="end">attempt + lease → staging PUT</text>
+            <g class="paired field" text-anchor="start"><text x="25" y="487" class="lang-zh">重启后查 u42，过期则重新建会话</text><text x="25" y="487" class="lang-en">Restart: query u42. Expired: start a new session.</text></g>
+            <text x="689" y="488" class="failure" text-anchor="end">≠ multipart</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">这组图另用一个 1 GiB 新文件：客户端先取得会话 u42，图中省略普通成功的 PUT，重点看确认丢失后如何恢复。会话绑定租户、file_id、父版本、清单和有效期，客户端进程重启后仍能查询。这里是应用层的块上传会话，与把多个分片拼成一个对象的 multipart 不同。</span><span class="lang-en">This deck uses a separate 1 GiB new file. Obtain u42 first; ordinary successful PUTs are omitted to focus on recovery. It binds tenant, file_id, parent version, manifest and expiry, and survives client restarts. This is an application block session, not multipart assembly of one object.</span></figcaption>
@@ -306,11 +536,17 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">没收到 ACK，不等于没上传</span><span class="lang-en">A missing ACK is not a missing block</span></p>
         <div class="plot">
-          <svg viewBox="0 0 442 405" class="board" style="--drawing-width:442" role="img" aria-labelledby="d3s2t d3s2d">
+          <svg viewBox="0 0 714 552" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s2t d3s2d">
             <title id="d3s2t">没收到 ACK，不等于没上传 / A missing ACK is not a missing block</title>
             <desc id="d3s2d">客户端把 hR 直传到暂存区，ACK 在途中丢失。红色虚线标记本地超时，存储结果未知。 The client PUTs hR to staging but loses the ACK. The dashed red timeout is local uncertainty, not evidence that storage rejected the bytes.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d3s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d3s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d3s2.parchment.svg" x="64" y="0" width="586" height="422"/>
+            <image class="night" href="../assets/diagrams/ch15/d3s2.dracula.svg" x="64" y="0" width="586" height="422"/>
+            <path class="rule" d="M25 428 H689"/>
+            <path class="rule" d="M357 446 V525"/>
+            <text x="25" y="466" class="failure">Client · u42</text>
+            <text x="383" y="466" class="key">Object store · staging</text>
+            <g class="paired field" text-anchor="start"><text x="25" y="507" class="lang-zh">结果未知，先查状态</text><text x="25" y="507" class="lang-en">Unknown: check status first</text></g>
+            <g class="paired field" text-anchor="start"><text x="383" y="507" class="lang-zh">hR 可能已写入，不能据此发布</text><text x="383" y="507" class="lang-en">hR may exist; no publication yet</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">红色虚线是客户端没有收到 ACK，不是存储拒绝了写入。hR 可能已经落在暂存区；此时既不能认定它缺失，也不能凭本地进度发布文件。</span><span class="lang-en">The dashed red timeout is observed by the client; it is not a storage rejection. hR may already be in staging. Neither retransmit blindly nor publish from the local progress bar.</span></figcaption>
@@ -318,11 +554,18 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">重连后，核验哪一份字节？</span><span class="lang-en">Which bytes are verified after reconnect?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 687 769" class="board" style="--drawing-width:687" role="img" aria-labelledby="d3s3t d3s3d">
+          <svg viewBox="0 0 714 552" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s3t d3s3d">
             <title id="d3s3t">重连后，核验哪一份字节？ / Which bytes are verified after reconnect?</title>
             <desc id="d3s3d">客户端查 u42；块服务按授权读取精确的暂存版本，核验长度与摘要，条件写入并确认不可变的最终代际。 On a u42 status check, the block service reads the exact authorized staging version, verifies length and digest, and conditionally writes and confirms the immutable final generation.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d3s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d3s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d3s3.parchment.svg" x="64" y="0" width="586" height="422"/>
+            <image class="night" href="../assets/diagrams/ch15/d3s3.dracula.svg" x="64" y="0" width="586" height="422"/>
+            <rect x="25" y="432" width="664" height="95" rx="10" class="sheet"/>
+            <path class="rule" d="M355 432 V527"/>
+            <text x="45" y="466" class="key">GET · staging version ID</text>
+            <text x="375" y="466" class="key">PUT · fresh final key</text>
+            <g class="paired field" text-anchor="start"><text x="45" y="502" class="lang-zh">长度和摘要必须匹配</text><text x="45" y="502" class="lang-en">Length and digest must match</text></g>
+            <g class="paired field" text-anchor="start"><text x="375" y="502" class="lang-zh">确认不可变对象，还未登记 pin</text><text x="375" y="502" class="lang-en">Immutable final, no pin yet</text></g>
+            <g class="paired failure" text-anchor="middle"><text x="253" y="267" class="lang-zh">核验失败则停止</text><text x="253" y="267" class="lang-en">Mismatch: stop</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">重连先查 u42。块服务读取授权对应的精确暂存版本，自己核验长度和摘要，再确认不可变的最终代际。即使客户端知道对象名，也不能代替这份证据；接下来还要登记 pin。</span><span class="lang-en">After reconnect, query u42. The block service reads the exact authorized staging version, checks length and digest itself, and confirms an immutable final generation. Knowing an object name is not evidence. A pin is still required.</span></figcaption>
@@ -330,11 +573,18 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">谁确认还缺 64 块？</span><span class="lang-en">Who establishes that 64 blocks are missing?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 683 560" class="board" style="--drawing-width:683" role="img" aria-labelledby="d3s4t d3s4d">
+          <svg viewBox="0 0 714 552" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s4t d3s4d">
             <title id="d3s4t">谁确认还缺 64 块？ / Who establishes that 64 blocks are missing?</title>
             <desc id="d3s4d">确认最终对象后，块服务在主库事务里取得 READY 代际并登记会话 pin，再返回已确认 192、尚缺 64；对象存储本身不判定会话完成。 After final-object verification the block service records a READY generation and session pin in Primary before reporting 192 verified and 64 missing. The object store does not decide session completeness.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d3s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d3s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d3s4.parchment.svg" x="64" y="0" width="586" height="422"/>
+            <image class="night" href="../assets/diagrams/ch15/d3s4.dracula.svg" x="64" y="0" width="586" height="422"/>
+            <text x="25" y="447" class="value">u42 · 256 × 4 MiB</text>
+            <text x="689" y="447" class="key" text-anchor="end">Primary · SessionBlock</text>
+            <rect x="25" y="466" width="498" height="37" rx="5" class="record"/>
+            <rect x="523" y="466" width="166" height="37" rx="5" class="marked"/>
+            <text x="274" y="490" class="key" text-anchor="middle">192 pinned · hR included</text>
+            <text x="606" y="490" class="focus-text" text-anchor="middle">64 missing</text>
+            <text x="689" y="534" class="value" text-anchor="end">64 × 4 MiB = 256 MiB</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">上一帧确认了 hR 的最终对象；这一帧才在权威主库登记 READY 代际与 u42 的 pin。包括 hR 在内共 192 块已核验，服务端返回剩余 64 块，合计 64 × 4 MiB = 256 MiB。</span><span class="lang-en">The previous frame confirmed hR’s final object. Now Primary records the READY generation and u42’s pin. Of 256 blocks, 192 including hR are verified; the service reports 64 missing, or 64 × 4 MiB = 256 MiB.</span></figcaption>
@@ -342,11 +592,26 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">只补缺块，不重发整份文件</span><span class="lang-en">Resume the missing 64, not the whole file</span></p>
         <div class="plot">
-          <svg viewBox="0 0 464 372" class="board" style="--drawing-width:464" role="img" aria-labelledby="d3s5t d3s5d">
+          <svg viewBox="0 0 714 552" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s5t d3s5d">
             <title id="d3s5t">只补缺块，不重发整份文件 / Resume the missing 64, not the whole file</title>
             <desc id="d3s5d">客户端根据缺块清单把 hS 等 64 块直传暂存区。PUT 收据只证明上传；全部块仍须核验、登记 pin 后再条件发布。 The client uploads only the 64 missing blocks, including hS. Their PUT receipts are not a file commit; verification, pins and conditional publication still follow.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d3s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d3s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d3s5.parchment.svg" x="0" y="10" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch15/d3s5.dracula.svg" x="0" y="10" width="714" height="106"/>
+            <path class="route" d="M593 93 V149 H121 V93" stroke-dasharray="6 4"/>
+            <path class="route" d="M116 100 l5 -7 5 7"/>
+            <text x="357" y="137" class="key" text-anchor="middle">PUT receipts · staging only</text>
+            <text x="25" y="203" class="value">u42 · 20 Mb/s</text>
+            <g class="paired field" text-anchor="end"><text x="689" y="202" class="lang-zh">只比较理想传输下限</text><text x="689" y="202" class="lang-en">Ideal transfer time only</text></g>
+            <text x="25" y="255" class="key">1 GiB · 256 blocks</text>
+            <text x="689" y="255" class="value" text-anchor="end">429.50 s</text>
+            <rect x="25" y="271" width="664" height="29" rx="5" class="record"/>
+            <text x="25" y="348" class="focus-text">256 MiB · 64 blocks</text>
+            <text x="689" y="348" class="value" text-anchor="end">107.37 s</text>
+            <rect x="25" y="363" width="166" height="29" rx="5" class="marked"/>
+            <path class="rule" d="M192 378 H689 M689 367 V389"/>
+            <text x="439" y="368" class="key" text-anchor="middle">75% fewer bytes</text>
+            <path class="rule" d="M25 433 H689"/>
+            <g class="paired key" text-anchor="middle"><text x="357" y="488" class="lang-zh">每块仍须核验、登记 pin，再按条件提交文件版本</text><text x="357" y="488" class="lang-en">Verify and pin every block before conditional publication</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">客户端只补传缺块：256 MiB × 8 ÷ 20 Mb/s ≈ 107 秒，整份重传约需 429 秒，两者都是假设链路上的理想下限。所有块取得可信收据后，仍须提交新文件版本。</span><span class="lang-en">Transfer only missing blocks. 256 MiB × 8 ÷ 20 Mb/s ≈ 107 s, versus ≈429 s for the whole file, both ideal lower bounds on the assumed link. All receipts still require a new-file version commit.</span></figcaption>
@@ -390,15 +655,23 @@ CREATE TABLE commit_receipt (
     return VERIFIED_AND_PINNED(g.generation)
     // Any failed requirement aborts: no pin and no file publication.</code></pre><div class="bilingual"><div class="lang-zh"><p>代码对应第 3–4 帧。外部 GET、PUT 在事务外执行；预先登记的上传尝试在有效期内保护正在写入的对象代际。随后，服务端在 guard 锁内重新检查当前权限、会话、上传尝试，以及对象是否仍处于可引用的 READY 状态，写入 SessionBlock 后才算登记了 pin。每个块序号 ordinal 对应的摘要和长度都不能改变。提升为 READY 的辅助操作 promote 只更新同库目录状态，不进行网络 I/O。如果 PUT 结果未知，就检查同一不可变对象键下的长度和显式校验和 checksum；不能把 ETag 当作 SHA-256。核验失败或过期后，只留下待 GC 处理的候选对象，不发布文件。迟到写入即使落到已标为待删除 DELETING 的旧代际，也不能把它改回 READY，后台仍须继续清理孤儿对象。</p><p>复用时，服务端从当前有权读取的 VersionBlock 中取得具体代际，再与会话已固定的清单核对，不能只接受一个摘要作为证明。重复上传可以采用同一个 READY 代际，多余的已核验候选则标为孤儿状态 ORPHAN。为把核验过程讲清楚，本例先读回校验，再写最终对象，这会增加存储内部读写。如果存储支持可信校验和与条件写入，可以优化这一步，但仍须保证核验的是精确对象，且最终对象不可变。</p></div><div class="lang-en"><p>Frames 3–4: external GET/PUT run outside the transaction. The pre-registered live attempt protects its in-progress generation. Under the guard, recheck current permissions, session, attempt and READY state before recording the SessionBlock pin. Ordinal digest/length cannot change. Promotion changes only catalog rows, without network I/O. An unknown PUT inspects the same immutable key’s length and explicit checksum; ETag is not SHA-256. Failures/expiry leave GC candidates, without publication. Late writes to a DELETING generation cannot make it READY again; orphan cleanup retries.</p><p>Reuse takes the generation from a currently readable VersionBlock and matches the frozen manifest, never a bare digest. Duplicate uploads can adopt one READY generation while extra verified candidates become ORPHAN. Read-back verification followed by final-object writing adds internal storage I/O; trusted checksums and conditional writes may optimize it while preserving exact-object and immutability boundaries.</p></div></div><h3><span class="lang-zh">续传能省多少，与具体协议有什么区别</span><span class="lang-en">Resume savings and protocol boundaries</span></h3><div class="bilingual"><div class="lang-zh"><p>1 GiB 文件的 256 块中，若已经确认 192 块，就还剩 64×4 MiB=256 MiB。在 20 Mb/s 链路上，理想传输下限为 107.37 秒，整份重传则为 429.50 秒，因此少传了 75% 的字节。客户端仍要限制并发，并在重试时采用退避和随机抖动，避免多个在途块挤满弱网。第 5 帧只展示补传 PUT，全部传完后仍须核验、登记 pin，再提交版本。</p><p>tus 1.0.0 核心协议用 HEAD 读取 Upload-Offset，再通过 PATCH 按顺序续传；偏移不匹配时返回 409。<a href="#ref-4">[4]</a> multipart 则先上传带编号的分片 part，再用 complete 组装为一个对象。它的 ETag 不保证是 MD5，遗留分片需要通过 complete、abort 或生命周期规则清理。<a href="#ref-5">[5]</a> S3 要求非末尾 part 至少为 5 MiB，因此不能直接把本章的 4 MiB 逻辑块当作该分片；本章对每块执行的是普通独立对象 PUT。<a href="#ref-6">[6]</a></p><p>按 A11，1 PB/天×1% 放弃=10 TB/天，48 小时约积累 20 TB，尚未计入冗余。24 小时会话到期，只表示停止受理，并结束会话 pin 的保护；对象最终能否删除，仍由 GC 判断。24 小时和 48 小时都是本例假设，单靠这两个时间不能证明回收安全。</p></div><div class="lang-en"><p>After verifying 192 of 256 blocks in 1 GiB, 64×4 MiB=256 MiB remains. At 20 Mb/s, ideal transfer is 107.37 s versus 429.50 s for the whole file, saving 75%. Bound concurrency and use backoff with jitter. Frame 5 shows replacement PUTs; all still need verification/pins and commit.</p><p>tus 1.0.0 core reads Upload-Offset with HEAD and resumes sequential PATCH, returning 409 for an offset mismatch. <a href="#ref-4">[4]</a> Multipart uploads numbered parts then completes one object; ETag need not be MD5 and leftover parts require completion/abort or lifecycle cleanup. <a href="#ref-5">[5]</a> S3 requires at least 5 MiB for nonfinal parts, unlike these independent ordinary 4 MiB object PUTs. <a href="#ref-6">[6]</a></p><p>A11 gives 1 PB/day×1% abandoned=10 TB/day, or about 20 TB over 48 h before redundancy. A 24 h session expiry closes admission/pins; GC determines deletion. Those timings are assumptions, not a safety proof.</p></div></div>
 </section><section><h2><span class="lang-zh">15.4 · 发布与冲突：比较父版本，保留未能提交的编辑</span><span class="lang-en">15.4 · Publication and conflicts: compare the parent</span></h2>
-<figure class="deck d2-deck">
+<figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">竞争发生前，两端都以 v7 为父版本</span><span class="lang-en">Both drafts start from v7</span></p>
         <div class="plot">
-          <svg viewBox="0 0 552 264" class="board" style="--drawing-width:552" role="img" aria-labelledby="d4s1t d4s1d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s1t d4s1d">
             <title id="d4s1t">竞争发生前，两端都以 v7 为父版本 / Both drafts start from v7</title>
             <desc id="d4s1d">设备 A、B 的两个候选清单均以 v7 为父版本，各自会话已经保护了已核验的块。pin 使块可用于发布，不会让任何设备赢得 head。 Both drafts have parent v7 and verified blocks protected by their sessions. Pins allow publication to be attempted; they do not decide the winning head.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d4s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d4s1.dracula.svg" width="100%" height="100%"/>
+            <rect x="25" y="26" width="664" height="90" rx="10" class="record"/>
+            <text x="45" y="61" class="key">Primary · File</text>
+            <text x="669" y="62" class="value result" text-anchor="end">head = v7</text>
+            <text x="45" y="95" class="value">v7</text>
+            <text x="669" y="95" class="value" text-anchor="end">[hA, hB, hC]</text>
+            <image class="paper" href="../assets/diagrams/ch15/d4s1.parchment.svg" x="46" y="130" width="622" height="240"/>
+            <image class="night" href="../assets/diagrams/ch15/d4s1.dracula.svg" x="46" y="130" width="622" height="240"/>
+            <path class="route" d="M175 356 V388 H539 V356"/>
+            <g class="paired key" text-anchor="middle"><text x="357" y="431" class="lang-zh">两份清单的块都已核验，分别由各自的会话保护</text><text x="357" y="431" class="lang-en">Both drafts have verified blocks pinned by their own sessions</text></g>
+            <g class="paired field" text-anchor="middle"><text x="357" y="493" class="lang-zh">pin 保证可尝试发布，不锁定 head</text><text x="357" y="493" class="lang-en">A pin allows a commit attempt; it does not reserve the head</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">两台设备都从 v7 开始编辑，图中先约定所有引用块都已核验，并受会话保护。接下来讨论的是发布竞争；元数据的条件更新不能替代上传核验和回收保护。</span><span class="lang-en">Both devices start at v7. Verified blocks protected by a session are a precondition. This deck covers publication races; metadata CAS cannot replace upload verification or GC protection.</span></figcaption>
@@ -406,11 +679,19 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">A 的条件提交先成功</span><span class="lang-en">A wins the conditional commit</span></p>
         <div class="plot">
-          <svg viewBox="0 0 658 560" class="board" style="--drawing-width:658" role="img" aria-labelledby="d4s2t d4s2d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s2t d4s2d">
             <title id="d4s2t">A 的条件提交先成功 / A wins the conditional commit</title>
             <desc id="d4s2d">主库在一笔事务内检查 parent=7、推进 head=8 并写入日志、outbox 与回执；成功沿主库、元数据服务、A 返回。 Primary checks parent=7 and advances head to v8 together with log, outbox and receipt. Success returns through Metadata to A.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d4s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d4s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d4s2.parchment.svg" x="76" y="0" width="562" height="405"/>
+            <image class="night" href="../assets/diagrams/ch15/d4s2.dracula.svg" x="76" y="0" width="562" height="405"/>
+            <rect x="25" y="409" width="664" height="112" rx="10" class="atomic"/>
+            <text x="44" y="437" class="key">Primary · guard</text>
+            <text x="669" y="437" class="value" text-anchor="end">parent = head = 7</text>
+            <path class="rule" d="M45 449 H669"/>
+            <text x="45" y="477">VersionBlock · [gA, gD, gC]</text>
+            <text x="669" y="477" class="value" text-anchor="end">head → 8 · used +12 MiB</text>
+            <text x="45" y="505">Change 102 + Outbox 102</text>
+            <text x="669" y="505" class="value key" text-anchor="end">Receipt A → (v8, 102)</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">A 在一次事务中把当前版本 head 从 7 推进到 8，同时写入变更日志和 outbox。成功结果逐跳返回后，客户端才显示“已保存”。这里的比较并交换（compare-and-swap）与内容寻址都缩写为 CAS，但含义不同。</span><span class="lang-en">A’s transaction moves head 7 to 8 and writes change log plus outbox. Only the hop-by-hop success means saved. Compare-and-swap and content-addressable storage both abbreviate to CAS but mean different things.</span></figcaption>
@@ -418,11 +699,17 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">B 的 parent=7 为什么失败？</span><span class="lang-en">Why does B’s parent=7 fail?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 658 560" class="board" style="--drawing-width:658" role="img" aria-labelledby="d4s3t d4s3d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s3t d4s3d">
             <title id="d4s3t">B 的 parent=7 为什么失败？ / Why does B’s parent=7 fail?</title>
             <desc id="d4s3d">主库已经是 v8，比较失败，不改 head。元数据服务以 If-Match 协议的 412 通知 B，B 保留本地候选文件。 At head v8, the parent comparison fails without a write. Metadata returns HTTP 412 for If-Match; B keeps its local draft.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d4s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d4s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d4s3.parchment.svg" x="76" y="0" width="562" height="405"/>
+            <image class="night" href="../assets/diagrams/ch15/d4s3.dracula.svg" x="76" y="0" width="562" height="405"/>
+            <text x="25" y="433" class="key">1. Receipt · tenant + owner + key</text>
+            <g class="paired field" text-anchor="end"><text x="689" y="428" class="lang-zh">A 同键同意图重试则回放 v8</text><text x="689" y="428" class="lang-en">A retries same intent and key: replay v8</text></g>
+            <path class="rule" d="M25 458 H689"/>
+            <text x="25" y="492" class="value">2. B · no prior result</text>
+            <text x="689" y="492" class="value failure" text-anchor="end">parent 7 ≠ head 8</text>
+            <text x="689" y="519" class="failure" text-anchor="end">412 · no overwrite</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">B 仍以 parent=7 提交，但 Primary 的当前版本已经是 8，因此条件更新失败。失败结果沿红线 Primary → Metadata → Client B 返回；使用 If-Match 表达条件时，返回 412。此时客户端必须保留本地候选文件，不能直接覆盖最新版。</span><span class="lang-en">B still sends parent=7 but Primary is at 8, so the conditional update fails. Conflict returns Primary → Metadata → Client B; with If-Match, the status is 412. Preserve the local candidate rather than overwrite the head.</span></figcaption>
@@ -430,11 +717,26 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">把冲突副本保存到新文件</span><span class="lang-en">Save the conflict copy under a new file ID</span></p>
         <div class="plot">
-          <svg viewBox="0 0 662 372" class="board" style="--drawing-width:662" role="img" aria-labelledby="d4s4t d4s4d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s4t d4s4d">
             <title id="d4s4t">把冲突副本保存到新文件 / Save the conflict copy under a new file ID</title>
             <desc id="d4s4d">B 用独立幂等键请求另存，主库在 guard 下检查权限、配额与 pin，为 f99 建立自己的 head=1，不改原文件 v8。 B requests a new file with a fresh idempotency key. Under the guard, Primary checks permissions, quota and pins and creates f99 at head 1 without modifying the original v8.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d4s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d4s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d4s4.parchment.svg" x="0" y="12" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch15/d4s4.dracula.svg" x="0" y="12" width="714" height="106"/>
+            <text x="25" y="156" class="key result">Primary · tenant guard</text>
+            <g class="paired field" text-anchor="end"><text x="689" y="151" class="lang-zh">新建事务，不重试原修改</text><text x="689" y="151" class="lang-en">New create, not an edit retry</text></g>
+            <rect x="25" y="185" width="664" height="172" rx="10" class="atomic"/>
+            <path class="rule" d="M45 241 H669 M45 298 H669"/>
+            <text x="45" y="221" class="field">Check</text>
+            <text x="669" y="221" class="value" text-anchor="end">directory ACL · name · quota</text>
+            <text x="45" y="277" class="field">Transfer pins</text>
+            <text x="669" y="277" class="value" text-anchor="end">same owner · verified · live</text>
+            <text x="45" y="335" class="field">Create</text>
+            <text x="669" y="335" class="value key" text-anchor="end">f99 · head 1 · log + receipt</text>
+            <g class="paired field" text-anchor="start"><text x="25" y="406" class="lang-zh">原文件不变</text><text x="25" y="406" class="lang-en">Original unchanged</text></g>
+            <g class="paired field" text-anchor="end"><text x="689" y="406" class="lang-zh">冲突副本</text><text x="689" y="406" class="lang-en">Conflict copy</text></g>
+            <text x="25" y="459" class="value result">head = v8</text>
+            <text x="689" y="459" class="value result focus-text" text-anchor="end">f99 · head = v1</text>
+            <g class="paired field" text-anchor="middle"><text x="357" y="509" class="lang-zh">不自动合并两个二进制文件</text><text x="357" y="509" class="lang-en">No automatic binary merge</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">B 可以把这次编辑另存为文件 f99，让它从自己的 head=1 开始。目录中保留两份文件，由用户之后选择如何处理；这是一种明确的整文件冲突策略，不需要猜测如何合并两个二进制文件。</span><span class="lang-en">The remedy creates f99 with its own head=1. Both files remain for user resolution, an explicit whole-file conflict policy rather than a guessed binary merge.</span></figcaption>
@@ -442,11 +744,18 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">冲突副本何时算已保存？</span><span class="lang-en">When is the conflict copy saved?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 662 560" class="board" style="--drawing-width:662" role="img" aria-labelledby="d4s5t d4s5d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s5t d4s5d">
             <title id="d4s5t">冲突副本何时算已保存？ / When is the conflict copy saved?</title>
             <desc id="d4s5d">主库持久提交 f99 的回执，元数据服务才向 B 确认新的文件与版本；原文件仍为 v8。 Primary confirms the durable f99 receipt before Metadata reports the new file and version to B. The original file remains at v8.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d4s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d4s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d4s5.parchment.svg" x="76" y="0" width="562" height="405"/>
+            <image class="night" href="../assets/diagrams/ch15/d4s5.dracula.svg" x="76" y="0" width="562" height="405"/>
+            <path class="rule" d="M25 410 H689"/>
+            <text x="25" y="450" class="value">Original · v8</text>
+            <text x="689" y="450" class="value focus-text" text-anchor="end">Copy · f99 / v1</text>
+            <g class="paired key" text-anchor="start"><text x="25" y="498" class="lang-zh">同键重试，返回同一个 f99</text><text x="25" y="498" class="lang-en">Same key returns the same f99</text></g>
+            <g class="paired field" text-anchor="end"><text x="689" y="498" class="lang-zh">未上传的编辑仍需本地保存</text><text x="689" y="498" class="lang-en">Keep unsent edits locally</text></g>
+            <text x="265" y="235" class="field" text-anchor="middle">Receipt</text>
+            <text x="265" y="262" class="value key" text-anchor="middle">f99 / v1</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">等冲突副本持久保存后，服务端才返回“已保存”（saved）。保留两份能够保护已经成功存下的编辑；设备尚未上传的内容，仍须由客户端在本地持久保存。</span><span class="lang-en">Wait for the conflict copy to persist before replying saved. Keeping both protects successfully stored edits, not an absolute no-loss promise; not-yet-uploaded content still needs local persistence.</span></figcaption>
@@ -498,15 +807,38 @@ CREATE TABLE commit_receipt (
     return SAVED(v, seq)
     // All failures roll back; unknown COMMIT outcome retries the same key.</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>完成事务不跨越对象存储：</strong>外部字节此时已经存好，事务只检查同库中的 READY 状态、pin 和 ACL，然后一起提交版本引用、当前版本 head、配额用量、Change、Outbox、回执及会话关闭状态。所有复用证明 REUSE 都要在锁内重查读取权限，防止登记 pin 后源版本权限被撤销。任何检查失败，整笔事务都回滚，候选对象和会话留下待后续处理。因为所有保留版本都按完整逻辑长度计入配额，这里要增加 s.size，之后清除历史时才扣减。</p><p>同一键并发重试，只会产生一个新提交。若成功后 ACK 丢失，重试应先返回原来的最小回执，不能因为 head 已变为 8，就把原本成功的请求误报为 412。客户端遇到未知结果时，必须先查询，再决定是否另存冲突副本。最小回执只返回调用者自己提交的版本 version、变更位置 seq 和状态 status，不含清单或 URL；即使后来撤权或会话过期，调用者仍可查询这份回执。任何内容读取和新提交则都要检查当前 ACL。本例不回收回执和会话终态，不能仅凭“客户端只重试 24 小时”就删除服务端的去重证据。</p></div><div class="lang-en"><p><strong>No cross-storage transaction:</strong> bytes already exist. Completion checks same-database READY/pin/ACL state, creates version references, advances head, charges quota, writes Change/Outbox/Receipt and closes the session atomically. Recheck read rights for every REUSE proof under the lock. Any failed check rolls everything back, preserving candidates for retry. Retained logical versions charge their full size, so add s.size; pruning later releases that charge.</p><p>Concurrent retries make one new commit. A lost success ACK replays its receipt before checking parent=7 against head=8; query unknown status before creating a conflict copy. Minimal replay returns only the caller’s own version/seq/status, without manifests or URLs, even after revocation/session expiry. Content reads and new commits check current ACL. This example retains receipts and terminal session state; a client’s 24 h retry policy cannot justify deleting dedup evidence.</p></div></div><h3><span class="lang-zh">两台设备都基于 v7 编辑，未能提交的一方怎样另存</span><span class="lang-en">Two parent=7 writers: preserve the losing edit</span></h3><div class="bilingual"><div class="lang-zh"><p>A 先提交 v8 后，B 在原子比较父版本时失败。若用强 If-Match 表达条件，本章返回 412。RFC 9110 要求条件不成立时不执行修改，也允许服务端在确认请求先前已经成功后返回成功。<a href="#ref-7">[7]</a> 如果业务使用 JSON 版本协议，可以另外定义 409，但要说清采用的是哪一层协议。内容寻址存储（content-addressable storage）用摘要命名字节，比较并交换（compare-and-swap）则比较并推进当前版本 head；两者虽然都叫 CAS，解决的问题不同。</p><p>第 4–5 帧把 B 的编辑另存为 f99，当前版本从 head=1 开始。新建操作使用独立且持久保存的幂等键，在同一 guard 事务内分配名称、重查目标目录权限和配额、转入同一所有者仍有效的已核验 pin，并写入日志和回执。重复请求必须返回同一个 f99，不能每超时一次就多创建一份。上面的伪代码没有展开这套创建或移动接口。删除标记 tombstone、重命名、移动和 ACL 变更，也都要在 guard 下按条件更新；离线旧会话不能无条件恢复已删除的文件。尚未上传的字节仍须保存在客户端本地。</p></div><div class="lang-en"><p>A commits v8 first; B’s atomic parent condition fails. This chapter chooses 412 for strong If-Match. RFC 9110 forbids applying a false condition and permits success for a recognized already-applied request. <a href="#ref-7">[7]</a> A JSON version protocol may define 409 separately. Content-addressable storage names bytes; compare-and-swap advances head, despite sharing the abbreviation CAS.</p><p>Frames 4–5 create f99 at head=1. Creation uses a separate durable key and one guard transaction for name allocation, current destination-directory permission/quota, transfer of the same owner’s still-live verified pins, log and receipt. Retries return the same f99. That create/move API is not expanded above. Tombstones, renames, moves and ACL changes likewise use guarded conditional updates. Offline sessions must not resurrect deleted files unconditionally; unuploaded bytes still require local persistence.</p></div></div>
 </section><section><h2><span class="lang-zh">15.5 · 多端同步：通知可以丢失，设备靠持久日志补齐</span><span class="lang-en">15.5 · Sync: lossy hints, durable change history</span></h2>
-<figure class="deck d2-deck">
+<figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">提交 v8 时已写入事件 102</span><span class="lang-en">Event 102 is committed with v8</span></p>
         <div class="plot">
-          <svg viewBox="0 0 711 246" class="board" style="--drawing-width:711" role="img" aria-labelledby="d5s1t d5s1d">
+          <svg viewBox="0 0 714 520" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s1t d5s1d">
             <title id="d5s1t">提交 v8 时已写入事件 102 / Event 102 is committed with v8</title>
             <desc id="d5s1d">同一主库事务内保存 head=v8、Change 102、Outbox 102，提交成功不依赖通知是否送到。 Head v8, Change 102 and Outbox 102 are in one Primary transaction. A delayed notification does not invalidate the commit.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d5s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d5s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d5s1.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch15/d5s1.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <text x="25" y="144" class="key result">Primary · 1 TX</text>
+            <text x="689" y="144" class="value" text-anchor="end">change_head 101 → 102</text>
+            <rect x="25" y="167" width="664" height="119" rx="10" class="atomic"/>
+            <path class="rule" d="M242 167 V286 M460 167 V286 M25 220 H689"/>
+            <text x="134" y="201" class="field" text-anchor="middle">File</text>
+            <text x="134" y="261" class="value key" text-anchor="middle">head = v8</text>
+            <text x="351" y="201" class="field" text-anchor="middle">Change</text>
+            <text x="351" y="261" class="value key" text-anchor="middle">102 · v8</text>
+            <text x="575" y="201" class="field" text-anchor="middle">Outbox</text>
+            <text x="575" y="261" class="value focus-text" text-anchor="middle">102 · pending</text>
+            <path class="route" d="M55 351 H658 m-7 -5 l7 5 -7 5"/>
+            <circle cx="134" cy="351" r="5" class="ink-dot"/>
+            <path class="break-mark" d="M344 344 l14 14 M344 358 l14 -14"/>
+            <circle cx="575" cy="351" r="5" class="ink-dot"/>
+            <text x="134" y="333" class="key" text-anchor="middle">COMMIT 102</text>
+            <text x="351" y="333" class="failure" text-anchor="middle">Metadata crash</text>
+            <text x="575" y="333" class="value" text-anchor="middle">Outbox 102</text>
+            <g class="paired field" text-anchor="middle"><text x="134" y="392" class="lang-zh">提交后才可见</text><text x="134" y="392" class="lang-en">Visible on commit</text></g>
+            <g class="paired field" text-anchor="middle"><text x="351" y="392" class="lang-zh">未直接推送</text><text x="351" y="392" class="lang-en">No direct push</text></g>
+            <g class="paired key" text-anchor="middle"><text x="575" y="392" class="lang-zh">仍可读</text><text x="575" y="392" class="lang-en">Still readable</text></g>
+            <path class="rule" d="M25 432 H689"/>
+            <g class="paired field" text-anchor="start"><text x="25" y="472" class="lang-zh">回滚则编号一并回滚</text><text x="25" y="472" class="lang-en">Rollback undoes the counter</text></g>
+            <g class="paired key" text-anchor="end"><text x="689" y="472" class="lang-zh">下笔事务须等本笔结束</text><text x="689" y="472" class="lang-en">Next writer waits for this TX</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">版本提交时，事件 event 102 也已写入事务。即使 Metadata 随后崩溃，记录仍保存在 Primary 中，避免“数据库已经写入，通知却还没发出”而无法恢复的双写窗口。</span><span class="lang-en">Commit already contains event 102. If Metadata crashes afterward, the record remains in Primary, removing the gap between a database write and a direct notification.</span></figcaption>
@@ -514,11 +846,38 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">谁读出已提交的事件？</span><span class="lang-en">Who reads the committed event?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 464 372" class="board" style="--drawing-width:464" role="img" aria-labelledby="d5s2t d5s2d">
+          <svg viewBox="0 0 714 520" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s2t d5s2d">
             <title id="d5s2t">谁读出已提交的事件？ / Who reads the committed event?</title>
             <desc id="d5s2d">Relay 轮询主库的已提交 outbox；主库返回事件 102。事件不是由处理保存请求的进程直接发布。 Relay polls the committed outbox in Primary and receives event 102. The request handler does not publish directly.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d5s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d5s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d5s2.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch15/d5s2.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route" d="M99 91 V153 H343 V91" stroke-dasharray="6 4"/>
+            <path class="route" d="M338 98 l5 -7 5 7"/>
+            <text x="221" y="141" class="key" text-anchor="middle">2. Event 102</text>
+            <path class="route" d="M615 91 V153 H371 V91" stroke-dasharray="6 4"/>
+            <path class="route" d="M366 98 l5 -7 5 7"/>
+            <text x="493" y="141" class="key" text-anchor="middle">4. Durable ACK</text>
+            <text x="25" y="200" class="key">Primary · Outbox</text>
+            <g class="paired field" text-anchor="end"><text x="689" y="195" class="lang-zh">只轮询已提交记录</text><text x="689" y="195" class="lang-en">Poll committed rows only</text></g>
+            <rect x="25" y="229" width="664" height="87" rx="10" class="sheet"/>
+            <path class="rule" d="M245 229 V316 M461 229 V316"/>
+            <text x="135" y="257" class="field" text-anchor="middle">change_seq</text>
+            <text x="135" y="293" class="value" text-anchor="middle">102</text>
+            <text x="353" y="257" class="field" text-anchor="middle">Payload</text>
+            <text x="353" y="293" class="value" text-anchor="middle">hint only</text>
+            <text x="575" y="257" class="field" text-anchor="middle">Before step 5</text>
+            <text x="575" y="293" class="value focus-text" text-anchor="middle">pending</text>
+            <path class="route" d="M83 387 H633 m-7 -5 l7 5 -7 5"/>
+            <circle cx="122" cy="387" r="5" class="ink-dot"/>
+            <path class="break-mark" d="M350 380 l14 14 M350 394 l14 -14"/>
+            <circle cx="592" cy="387" r="5" class="ink-dot"/>
+            <text x="122" y="365" class="key" text-anchor="middle">4. Durable ACK</text>
+            <text x="357" y="365" class="failure" text-anchor="middle">Relay crash?</text>
+            <text x="592" y="365" class="key" text-anchor="middle">5. Mark sent</text>
+            <g class="paired field" text-anchor="middle"><text x="122" y="426" class="lang-zh">通知系统已接收</text><text x="122" y="426" class="lang-en">Accepted</text></g>
+            <g class="paired failure" text-anchor="middle"><text x="357" y="426" class="lang-zh">重启可能重发 102</text><text x="357" y="426" class="lang-en">May resend 102</text></g>
+            <text x="592" y="426" class="field" text-anchor="middle">Relay → Primary</text>
+            <g class="paired field" text-anchor="middle"><text x="357" y="482" class="lang-zh">轮询超时可重试，回滚的事件不可见</text><text x="357" y="482" class="lang-en">Retry timed-out polls; aborted events are never visible</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">转发程序 Relay 从 Primary 读取已提交事件，超时后可以重试。如果看到尚未提交的候选文件就通知设备，设备可能拉到并不存在的版本；已经回滚的事务不能留下可见事件。</span><span class="lang-en">Relay reads committed events from Primary and retries timeouts. Announcing an uncommitted candidate lets another device fetch a nonexistent version; rollback must not create a visible event.</span></figcaption>
@@ -526,11 +885,24 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">设备 B 从哪里取得提示、清单和文件字节？</span><span class="lang-en">Where does B get the hint, manifest and file bytes?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 893 362" class="board" style="--drawing-width:893" role="img" aria-labelledby="d5s3t d5s3d">
+          <svg viewBox="0 0 714 520" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s3t d5s3d">
             <title id="d5s3t">设备 B 从哪里取得提示、清单和文件字节？ / Where does B get the hint, manifest and file bytes?</title>
             <desc id="d5s3d">Relay 将已提交事件 102 异步交给通知服务。到设备 B 的虚线只传唤醒提示，可丢失或重复。B 从持久游标 101 向元数据服务补拉；元数据服务在主库复查 ACL 和变更日志，返回 v8 清单和签名地址。B 已有 hA、hC，只从对象存储直取 hD 字节。 Relay asynchronously publishes committed event 102 to Notifications. The dashed path to B carries only a lossy, repeatable wake-up hint. B pulls from durable cursor 101; Metadata checks the ACL and change log in Primary and returns the v8 manifest and signed URLs. B has hA and hC, so it fetches only hD bytes directly from the object store.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d5s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d5s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d5s3.parchment.svg" x="0" y="8" width="714" height="250"/>
+            <image class="night" href="../assets/diagrams/ch15/d5s3.dracula.svg" x="0" y="8" width="714" height="250"/>
+            <g class="paired field" text-anchor="end"><text x="689" y="60" class="lang-zh">提示可能丢失或重复</text><text x="689" y="60" class="lang-en">Hints may be lost or repeated</text></g>
+            <g class="paired key" text-anchor="end"><text x="689" y="111" class="lang-zh">定期补拉，不重复应用</text><text x="689" y="111" class="lang-en">Poll periodically; skip replays</text></g>
+            <path class="route" d="M344 236 V296 H99 V236 M370 236 V296 H615 V236"/>
+            <path class="route" d="M94 243 l5 -7 5 7 M610 243 l5 -7 5 7"/>
+            <text x="222" y="282" class="field" text-anchor="middle">After cursor 101</text>
+            <text x="493" y="282" class="field" text-anchor="middle">GET hD</text>
+            <path class="rule" d="M25 334 H689"/>
+            <text x="25" y="377" class="key">Metadata ⇄ Primary</text>
+            <text x="689" y="377" class="value" text-anchor="end">ACL + Change 102</text>
+            <text x="25" y="422" class="key">Metadata → B</text>
+            <text x="689" y="422" class="value" text-anchor="end">v8 [hA, hD, hC] + signed URLs</text>
+            <text x="25" y="467" class="field">B · local</text>
+            <text x="689" y="467" class="value" text-anchor="end">hA + hC</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">虚线上的通知只负责唤醒。提示丢失，B 仍会定期从持久游标补拉；提示重复，也不会重复应用已记录的变更。细实线是元数据服务返回的 v8 清单和签名地址，粗实线才是从对象存储直取的 hD 字节。通知晚到不改变 v8 已提交的事实。</span><span class="lang-en">The dashed notification path only wakes B. Periodic pulls from its durable cursor cover lost hints; duplicate hints do not reapply recorded changes. The thin solid path carries the v8 manifest and signed URLs from Metadata. Only the thick path carries hD bytes directly from the object store. A late hint does not undo the v8 commit.</span></figcaption>
@@ -538,11 +910,33 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">设备 B 从已应用游标开始补拉</span><span class="lang-en">B pulls from its applied cursor</span></p>
         <div class="plot">
-          <svg viewBox="0 0 658 560" class="board" style="--drawing-width:658" role="img" aria-labelledby="d5s4t d5s4d">
+          <svg viewBox="0 0 714 520" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s4t d5s4d">
             <title id="d5s4t">设备 B 从已应用游标开始补拉 / B pulls from its applied cursor</title>
             <desc id="d5s4d">B 带上 cursor=101。元数据服务在主库重查 ACL 和变更，向 B 返回 v8 的清单和授权地址，而非文件字节。 Starting at cursor 101, B requests changes. Metadata checks ACL and log against Primary and returns the v8 manifest and authorized URLs, not file bytes.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d5s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d5s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d5s4.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch15/d5s4.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route" d="M615 91 V153 H371 V91" stroke-dasharray="6 4"/>
+            <path class="route" d="M366 98 l5 -7 5 7"/>
+            <text x="493" y="141" class="key" text-anchor="middle">102 · manifest v8</text>
+            <path class="route" d="M343 91 V153 H99 V91" stroke-dasharray="6 4"/>
+            <path class="route" d="M94 98 l5 -7 5 7"/>
+            <text x="221" y="141" class="key" text-anchor="middle">v8 + signed URLs</text>
+            <text x="25" y="204" class="key">Primary · (101, H]</text>
+            <text x="689" y="204" class="value" text-anchor="end">H = 102</text>
+            <rect x="25" y="228" width="664" height="101" rx="10" class="sheet"/>
+            <path class="rule" d="M251 228 V329 M470 228 V329"/>
+            <text x="138" y="260" class="field" text-anchor="middle">Scan ≤ 100 raw rows</text>
+            <text x="138" y="302" class="value" text-anchor="middle">Change 102</text>
+            <text x="360" y="260" class="field" text-anchor="middle">ACL filter</text>
+            <text x="360" y="302" class="value key" text-anchor="middle">v8 visible</text>
+            <text x="579" y="260" class="field" text-anchor="middle">Last scanned</text>
+            <text x="579" y="302" class="value" text-anchor="middle">next = 102</text>
+            <g class="paired key" text-anchor="start"><text x="25" y="372" class="lang-zh">本地一起持久保存</text><text x="25" y="372" class="lang-en">Persist together on B</text></g>
+            <text x="689" y="373" class="value" text-anchor="end">work(102, v8) + next 102</text>
+            <path class="rule" d="M25 407 H689"/>
+            <text x="25" y="454" class="value result focus-text">applied_cursor = 101</text>
+            <g class="paired field" text-anchor="end"><text x="689" y="450" class="lang-zh">尚未替换文件</text><text x="689" y="450" class="lang-en">Not yet applied</text></g>
+            <g class="paired field" text-anchor="middle"><text x="357" y="494" class="lang-zh">可见事件为空不等于已读到 H</text><text x="357" y="494" class="lang-en">An empty visible page need not be the last</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">B 从持久游标 101 补拉，而不是相信通知里的内容。元数据服务在同一个 Primary 重查 ACL 并读变更日志，再将 v8 清单和授权地址返回给 B；此时游标还不能前移。</span><span class="lang-en">B pulls from durable cursor 101 instead of trusting hint contents. Metadata rechecks ACL and reads the log in the same Primary, then returns the v8 manifest and authorized URLs. The applied cursor has not advanced.</span></figcaption>
@@ -550,11 +944,24 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">替换文件以后才能推进游标</span><span class="lang-en">Replace the file before advancing the cursor</span></p>
         <div class="plot">
-          <svg viewBox="0 0 442 614" class="board" style="--drawing-width:442" role="img" aria-labelledby="d5s5t d5s5d">
+          <svg viewBox="0 0 714 520" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s5t d5s5d">
             <title id="d5s5t">替换文件以后才能推进游标 / Replace the file before advancing the cursor</title>
             <desc id="d5s5d">B 已有 hA、hC，只直取 hD；按清单核验并持久替换本地文件后，才记录已应用游标 102。 B already has hA and hC, so it fetches only hD. Verify the rebuilt file and durably replace it before recording applied cursor 102.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d5s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d5s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d5s5.parchment.svg" x="94" y="0" width="526" height="379"/>
+            <image class="night" href="../assets/diagrams/ch15/d5s5.dracula.svg" x="94" y="0" width="526" height="379"/>
+            <text x="25" y="402" class="value key">v8 · hA + hD + hC</text>
+            <text x="689" y="402" class="field" text-anchor="end">verify → fsync temp → rename → fsync dir</text>
+            <path class="rule" d="M25 421 H689"/>
+            <text x="25" y="454" class="field">Crash after rename</text>
+            <g class="paired key" text-anchor="end"><text x="689" y="450" class="lang-zh">待办仍在，检查目标版本再重做</text><text x="689" y="450" class="lang-en">Check durable work and replay</text></g>
+            <text x="25" y="499" class="failure">Cursor first + crash</text>
+            <g class="paired failure" text-anchor="end"><text x="689" y="497" class="lang-zh">可能跳过未落盘的 v8</text><text x="689" y="497" class="lang-en">May skip an unwritten v8</text></g>
+            <g class="paired field" text-anchor="middle"><text x="115" y="98" class="lang-zh">本地已有</text><text x="115" y="98" class="lang-en">Already local</text></g>
+            <text x="115" y="138" class="value" text-anchor="middle">hA + hC</text>
+            <text x="596" y="106" class="value key" text-anchor="middle">work(102, v8)</text>
+            <g class="paired field" text-anchor="middle"><text x="596" y="145" class="lang-zh">先存待办</text><text x="596" y="145" class="lang-en">Persist first</text></g>
+            <g class="paired field" text-anchor="middle"><text x="596" y="277" class="lang-zh">连续完成后</text><text x="596" y="277" class="lang-en">Full prefix done</text></g>
+            <text x="596" y="318" class="value focus-text" text-anchor="middle">101 → 102</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">Client B 本地已有 hA、hC，所以只下载 hD。客户端先核验、写入临时文件并持久保存，再原子替换本地文件，最后把已应用游标推进到 cursor=102。如果先推进游标再崩溃，之后补拉就可能跳过尚未落盘的版本。</span><span class="lang-en">With hA and hC local, fetch only hD. Verify, write temporary bytes, atomically replace, then advance applied cursor to 102. Advancing first can skip an unapplied version after a crash.</span></figcaption>
@@ -582,15 +989,31 @@ CREATE TABLE commit_receipt (
     // Persist received work + next together locally. applied_cursor advances
     // only after the full returned prefix has been applied or safely omitted.</code></pre><div class="bilingual"><div class="lang-zh"><p>代码对应第 4 帧。第一次读取时，服务端取得已经提交的日志上界 H，之后每一页都固定在这个上界内。每页先扫描最多 100 条<strong>原始日志</strong>，再按权限过滤；返回的 next 表示最后扫描的位置，所以一页没有可见事件，并不代表已经读到末尾。服务端把用户、租户、H 和权限代次 ACL epoch 绑定到 token，客户端不能自行更换访问范围。ACL 发生变化时，租户的可见性代次随之递增，旧分页请求明确返回 RESET_REQUIRED，要求重建同步状态，避免新授权的内容藏在已经扫描过的位置。这个简化策略也会让未受影响的设备重建，后续可以通过更细的权限日志优化。</p><p>本例使用数字游标，是为了说明教学协议。Google Drive 公开了保存 page token 后检索 changes 的机制，但没有说明这种不透明 token 的内部就是整数。<a href="#ref-9">[9]</a> 它的 changes 通知也不包含文件内容，客户端仍须读取变更。<a href="#ref-10">[10]</a> 如果游标已落到日志保留下界 floor 之前，应先保留本地未提交编辑，再获取<strong>同一快照边界下的目录和结束位置 H</strong>，之后补拉 H 之后的日志。快照即使分多页返回，清单也必须固定，并受读取 pin 保护，不能一边扫描仍在变化的目录，一边直接把游标跳到当前值。</p></div><div class="lang-en"><p>Frame 4: first obtain committed H, then page within that bound. Scan 100 <strong>raw log</strong> rows before authorization filtering; next is the last scanned position, so an empty visible page does not imply completion. Server-bound tokens include user, tenant, H and ACL epoch. ACL changes increment tenant visibility epoch, forcing old pages to RESET_REQUIRED; new grants cannot hide behind a previously scanned position. This simple policy also resets unaffected devices; finer permission logs can optimize it.</p><p>The integer cursor is a teaching protocol. Google Drive exposes stored page tokens for retrieving changes, without documenting integer token internals. <a href="#ref-9">[9]</a> Its changes notifications omit file contents and require later reads. <a href="#ref-10">[10]</a> Below the retention floor, preserve unsent edits and obtain a <strong>directory snapshot and H from the same snapshot boundary</strong>, then replay later history. Freeze and read-pin paged snapshots instead of scanning a changing directory then jumping to the current cursor.</p></div></div><h3><span class="lang-zh">用持久待办恢复本地替换和游标更新之间的中断</span><span class="lang-en">Close the local replace/cursor gap with recoverable ordering</span></h3><div class="bilingual"><div class="lang-zh"><p>第 5 帧只下载缺少的 hD，然后按清单顺序重组文件，核验长度和摘要。客户端先写临时文件并持久化，在同一文件系统内通过 rename 替换目标文件，再持久化目录，最后写入本地状态和连续的已应用游标 applied_cursor。文件系统 rename 与本地数据库<strong>不在同一个事务中</strong>，所以处理前要把事件、next 和目标版本记录为持久待办，替换完成后再标记完成。如果替换后掉电、游标还没写入，恢复时可以重做；客户端必须扫描持久待办和目标版本，不能只依赖内存状态。具体 fsync、rename 能提供什么保证，取决于操作系统和文件系统；本例没有实现设备存储层。</p><p>同一文件 file_id 的事件要串行应用，避免旧版本覆盖新版本。本地有未提交编辑时，应先保留候选文件，再处理远端替换。即使并发下载，也只能在所有较早事件都已完成，或根据权限可以安全省略后，推进连续水位。每次重新签发清单或 URL 都要重查 ACL。签名 URL 是短期持有者凭证（bearer capability），应用层撤权可以停止续签，但无法收回用户已经保存的字节；已签地址在存储策略允许的剩余窗口内仍可能可用。<a href="#ref-12">[12]</a> 要立即阻止后续读取，还需要在线鉴权，并协调在途请求的边界，仅修改一行 ACL 并不足够。</p></div><div class="lang-en"><p>Frame 5 fetches only hD, reconstructs manifest order and verifies lengths/digests. Persist a temporary file, rename on the same filesystem, persist its directory, then update local state and the contiguous applied_cursor. Filesystem rename and the local database <strong>are not one transaction</strong>: persist event/next/target work first and complete it after replacement. Crash after replacement but before the cursor causes replay. Recovery inspects durable work and target versions rather than memory. Actual fsync/rename guarantees depend on OS/filesystem; the device storage layer is not implemented here.</p><p>Serialize application per file_id and reject rollback to an older version. Preserve unsent local edits before remote replacement. Parallel downloads advance only a fully completed or safely omitted authorized prefix. Manifest/URL grants recheck ACL. Signed URLs are short-lived bearer capabilities: application revocation stops new grants but cannot retract saved bytes, and issued grants have a storage-policy access window. <a href="#ref-12">[12]</a> Immediate denial needs online authorization and an in-flight request barrier, beyond an ACL row update.</p></div></div>
 </section><section><h2><span class="lang-zh">15.6 · 回收：删除一个文件，为什么不能直接删除它的块</span><span class="lang-en">15.6 · Reclamation: shared bytes outlive individual files</span></h2>
-<figure class="deck d2-deck">
+<figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">回收批次不等于目录删除</span><span class="lang-en">A GC run is not a file deletion</span></p>
         <div class="plot">
-          <svg viewBox="0 0 442 372" class="board" style="--drawing-width:442" role="img" aria-labelledby="d6s1t d6s1d">
+          <svg viewBox="0 0 714 556" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s1t d6s1d">
             <title id="d6s1t">回收批次不等于目录删除 / A GC run is not a file deletion</title>
             <desc id="d6s1d">调度器启动独立的回收批次 e，完成时得到批次结果。移除目录项不会向对象存储直接发 DELETE。 A scheduler starts GC batch e and receives its completion result. Removing a directory entry never directly sends an object DELETE.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d6s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d6s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d6s1.parchment.svg" x="0" y="12" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch15/d6s1.dracula.svg" x="0" y="12" width="714" height="106"/>
+            <path class="route" d="M593 95 V157 H121 V95" stroke-dasharray="6 4"/>
+            <path class="route" d="M116 102 l5 -7 5 7"/>
+            <text x="357" y="145" class="key" text-anchor="middle">Batch result · e</text>
+            <path class="rule" d="M25 197 H689"/>
+            <g class="paired key" text-anchor="start"><text x="25" y="240" class="lang-zh">目录删除</text><text x="25" y="240" class="lang-en">Unlink</text></g>
+            <text x="689" y="242" class="value" text-anchor="end">guard TX → tombstone + Change</text>
+            <g class="paired field" text-anchor="start"><text x="25" y="299" class="lang-zh">仍保留的版本</text><text x="25" y="299" class="lang-en">Retained versions</text></g>
+            <rect x="244" y="271" width="154" height="53" rx="10" class="sheet"/>
+            <rect x="535" y="271" width="154" height="53" rx="10" class="sheet"/>
+            <text x="321" y="303" class="value" text-anchor="middle">v7 · slot 0</text>
+            <text x="612" y="303" class="value" text-anchor="middle">v8 · slot 0</text>
+            <path class="route" d="M321 325 V359 H426 V390 m-5 -7 5 7 5 -7 M612 325 V359 H508 V390 m-5 -7 5 7 5 -7"/>
+            <rect x="357" y="394" width="220" height="53" rx="10" class="record"/>
+            <text x="467" y="427" class="value key" text-anchor="middle">hA · gA</text>
+            <g class="paired field" text-anchor="start"><text x="25" y="418" class="lang-zh">共享的物理代际</text><text x="25" y="418" class="lang-en">Shared generation</text></g>
+            <g class="paired failure" text-anchor="middle"><text x="357" y="500" class="lang-zh">仍有引用就保留；移除目录项不能直接删块</text><text x="357" y="500" class="lang-en">A live reference keeps gA. Unlink never issues a block DELETE.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">回收由独立任务处理。目录中删除一个文件，并不能证明 hA 已经无人使用：v7、v8、冲突副本，甚至仍有效的上传会话，都可能还需要它。</span><span class="lang-en">Reclamation is explicit work. Removing a file does not prove hA unused: v7, v8, conflict copies or active uploads may still reference it.</span></figcaption>
@@ -598,11 +1021,26 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">哪些对象代际受保护？</span><span class="lang-en">Which object generations must GC keep?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 754 440" class="board" style="--drawing-width:754" role="img" aria-labelledby="d6s2t d6s2d">
+          <svg viewBox="0 0 714 556" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s2t d6s2d">
             <title id="d6s2t">哪些对象代际受保护？ / Which object generations must GC keep?</title>
             <desc id="d6s2d">回收程序从同一租户的主库读取保护集合 P。V 是当前版本、保留历史、回收站和冲突副本所引用的代际；U 是有活跃上传尝试或会话 pin 的代际；R 是有有效读取 pin 的代际。三者取并集，任一项即可保护。扫描未见保护只得到候选；对象年龄不是删除许可。 GC reads protection set P from the tenant’s Primary. V contains generations referenced by heads, retained history, trash or conflict copies; U covers live upload attempts or session pins; R covers active read pins. Membership in any one set protects a generation. Absence at scan time makes it only a candidate; object age is not permission to delete.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d6s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d6s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d6s2.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch15/d6s2.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <rect x="25" y="123" width="664" height="282" rx="10" class="atomic"/>
+            <text x="45" y="165" class="key">Primary · tenant</text>
+            <text x="669" y="165" class="value result key" text-anchor="end">P = V ∪ U ∪ R</text>
+            <path class="rule" d="M45 186 H669 M45 242 H669 M45 298 H669 M45 354 H669"/>
+            <text x="45" y="220" class="value">V · VersionBlock</text>
+            <g class="paired" text-anchor="end"><text x="669" y="218" class="lang-zh">当前版本、30 天历史、回收站、冲突副本</text><text x="669" y="218" class="lang-en">Heads, 30-day history, trash, conflict copies</text></g>
+            <text x="45" y="277" class="value">U · Upload</text>
+            <g class="paired" text-anchor="end"><text x="669" y="275" class="lang-zh">活跃上传尝试或会话 pin</text><text x="669" y="275" class="lang-en">Live attempt or session pin</text></g>
+            <text x="45" y="333" class="value">R · Read pin</text>
+            <g class="paired" text-anchor="end"><text x="669" y="330" class="lang-zh">已签 URL 和仍在途的读取</text><text x="669" y="330" class="lang-en">Issued URLs and in-flight reads</text></g>
+            <text x="357" y="386" class="value key" text-anchor="middle">g ∈ V  or  g ∈ U  or  g ∈ R    →    KEEP</text>
+            <g class="paired result focus-text" text-anchor="start"><text x="25" y="452" class="lang-zh">g 不在 P 中</text><text x="25" y="452" class="lang-en">g outside P</text></g>
+            <g class="paired key" text-anchor="end"><text x="689" y="452" class="lang-zh">仅为候选，必须在 guard 下重查</text><text x="689" y="452" class="lang-en">Candidate only: recheck under the guard</text></g>
+            <path class="rule" d="M25 486 H689"/>
+            <g class="paired failure" text-anchor="middle"><text x="357" y="522" class="lang-zh">超过 48 小时也不能只按年龄删除</text><text x="357" y="522" class="lang-en">Age alone never authorizes deletion, even after 48 hours</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">从主库看具体代际 g：只要一个保留版本还引用它，或一个活跃上传尝试、会话 pin、读取 pin 仍保护它，g 就在并集 P 内。框外不是待删除清单。即使对象已过宽限期，GC 仍须在租户 guard 下重查保护并建立栅栏，不能只按年龄删除。</span><span class="lang-en">Look up generation g in Primary. One retained version reference, live upload attempt, session pin or read pin is enough to put g in the union P. The area outside P is not a deletion list. Even after grace, GC must recheck protection under the tenant guard and fence the generation; age alone never authorizes deletion.</span></figcaption>
@@ -610,11 +1048,20 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">先禁止新引用，再发 DELETE</span><span class="lang-en">Fence new references before DELETE</span></p>
         <div class="plot">
-          <svg viewBox="0 0 565 602" class="board" style="--drawing-width:565" role="img" aria-labelledby="d6s3t d6s3d">
+          <svg viewBox="0 0 714 556" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s3t d6s3d">
             <title id="d6s3t">先禁止新引用，再发 DELETE / Fence new references before DELETE</title>
             <desc id="d6s3d">在租户 guard 内对已过宽限期的代际 g 重查保留引用和活跃 pin；仅当都不存在时，原子写入 DELETING(g) 与 DeleteJob(g)。 Under the tenant guard, recheck roots and pins for generation g after grace. Only if none protect it, atomically commit DELETING(g) and the durable DeleteJob(g).</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d6s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d6s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d6s3.parchment.svg" x="67" y="0" width="580" height="418"/>
+            <image class="night" href="../assets/diagrams/ch15/d6s3.dracula.svg" x="67" y="0" width="580" height="418"/>
+            <text x="25" y="444" class="key">Age ≥ 48 h · tenant guard</text>
+            <text x="689" y="444" class="value" text-anchor="end">P = V ∪ U ∪ R</text>
+            <path class="rule" d="M25 461 H689"/>
+            <path class="rule" d="M357 476 V534"/>
+            <text x="186" y="490" class="value key" text-anchor="middle">Pin first · g ∈ P</text>
+            <text x="528" y="490" class="value focus-text" text-anchor="middle">GC first · g ∉ P</text>
+            <g class="paired field" text-anchor="middle"><text x="186" y="524" class="lang-zh">保留 g，不建删除任务</text><text x="186" y="524" class="lang-en">Keep g; no DeleteJob</text></g>
+            <g class="paired failure" text-anchor="middle"><text x="528" y="524" class="lang-zh">g 不再 READY，拒绝新 pin</text><text x="528" y="524" class="lang-en">Not READY: reject new pins</text></g>
+            <text x="261" y="268" class="value key" text-anchor="middle">DeleteJob(g)</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">扫描之后仍可能有新引用。48 小时宽限期已过，也要在 guard 下重查：没有保留引用、活跃尝试或 pin 时，才在同一事务写 DELETING(g) 与 DeleteJob。新采用者不能再引用 g；网络删除不在此事务内。</span><span class="lang-en">A reference can appear after the scan. Even after the 48-hour grace, recheck under the guard: only without retained references, live attempts or pins may one transaction write DELETING(g) and DeleteJob. This forbids new adoption; the network delete runs outside the transaction.</span></figcaption>
@@ -622,11 +1069,18 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">只删除任务指定的物理代际</span><span class="lang-en">Delete only the physical generation in the job</span></p>
         <div class="plot">
-          <svg viewBox="0 0 680 769" class="board" style="--drawing-width:680" role="img" aria-labelledby="d6s4t d6s4d">
+          <svg viewBox="0 0 714 556" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s4t d6s4d">
             <title id="d6s4t">只删除任务指定的物理代际 / Delete only the physical generation in the job</title>
             <desc id="d6s4d">已建立栅栏后，回收程序在事务外删除 g 的精确对象键。超时仍保持 DELETING，只重试同一键；确认已删除或不存在后才能登记 DELETED。 After fencing, delete g’s exact key outside the transaction. A timeout stays DELETING and retries the same key. Only confirmed deletion or absence allows DELETED.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d6s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d6s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d6s4.parchment.svg" x="67" y="0" width="580" height="418"/>
+            <image class="night" href="../assets/diagrams/ch15/d6s4.dracula.svg" x="67" y="0" width="580" height="418"/>
+            <path class="rule" d="M25 423 H689"/>
+            <text x="25" y="455" class="value">DeleteJob(tenant, g)</text>
+            <text x="689" y="455" class="key" text-anchor="end">key(g) + version ID if enabled</text>
+            <text x="25" y="496" class="failure">Timeout → DELETING</text>
+            <g class="paired field" text-anchor="end"><text x="689" y="492" class="lang-zh">事务外只重试同一物理键</text><text x="689" y="492" class="lang-en">Retry that key outside the TX</text></g>
+            <text x="25" y="534" class="field">Same hash · new generation</text>
+            <text x="689" y="534" class="value focus-text" text-anchor="end">key(g′) ≠ key(g)</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">图中展示超时后的重试：没有明确删除结果，代际仍是 DELETING，保留任务，下一次只发同一个精确键。确认已删除或不存在后，才在主库事务中标为 DELETED。即使后来出现相同摘要的新代际，也不会删错。</span><span class="lang-en">This is the timeout path. Without a confirmed outcome, keep the job and leave g DELETING. Retry only its exact key. Mark DELETED in Primary only after deletion or absence is confirmed. A newer generation with the same digest is never targeted.</span></figcaption>
@@ -634,14 +1088,22 @@ CREATE TABLE commit_receipt (
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">目录删除与释放字节是两件事</span><span class="lang-en">Unlinking a file does not reclaim its bytes</span></p>
         <div class="plot">
-          <svg viewBox="0 0 920 334" class="board" style="--drawing-width:920" role="img" aria-labelledby="d6s5t d6s5d">
+          <svg viewBox="0 0 714 556" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s5t d6s5d">
             <title id="d6s5t">目录删除与释放字节是两件事 / Unlinking a file does not reclaim its bytes</title>
             <desc id="d6s5d">目录删除只写墓碑与变更。没有通过栅栏的代际必须保留；独立 GC 只有在确认无引用并建立 DELETING 栅栏后才可删除精确键。 Deleting a file records a tombstone and change. Without a valid fence keep the bytes; only independent GC can delete the exact key of a proven unreferenced, fenced generation.</desc>
-            <image class="paper" href="../assets/diagrams/ch15/d6s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch15/d6s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch15/d6s5.parchment.svg" x="0" y="36" width="714" height="290"/>
+            <image class="night" href="../assets/diagrams/ch15/d6s5.dracula.svg" x="0" y="36" width="714" height="290"/>
+            <g class="paired field" text-anchor="middle"><text x="357" y="185" class="lang-zh">独立回收批次，先建立栅栏，再在事务外删除</text><text x="357" y="185" class="lang-en">Independent GC: fence first, then DELETE outside the transaction</text></g>
+            <path class="rule" d="M25 336 H689"/>
+            <text x="25" y="380" class="key">1. Primary · guard</text>
+            <text x="689" y="380" class="value" text-anchor="end">age ≥ 48 h · no roots, attempts or pins</text>
+            <text x="25" y="435" class="key">2. GC worker</text>
+            <text x="689" y="435" class="value" text-anchor="end">DeleteJob(g) → DELETE key(g)</text>
+            <rect x="25" y="473" width="664" height="57" rx="10" class="blocked"/>
+            <g class="paired failure" text-anchor="middle"><text x="357" y="507" class="lang-zh">保护集合、锁或精确代际无法确认时，保留字节</text><text x="357" y="507" class="lang-en">Unknown roots, guard or physical generation: keep the bytes</text></g>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">目录删除只写墓碑和变更；红色点线表示禁止直接删块。独立 GC 在宽限期后重查所有根和 pin，通过栅栏才产生删除任务。由 GC worker 在事务外对精确键执行 DELETE，不是数据库调用对象存储。不能确认就保留。</span><span class="lang-en">Unlinking writes a tombstone and change; the dotted red path forbids direct block deletion. Independent GC rechecks all roots and pins after grace and fences the generation. Its worker, not the database, then deletes the exact key outside the transaction. Without proof, keep the bytes.</span></figcaption>
+        <figcaption><span class="lang-zh">目录删除只写墓碑和变更；红色虚线表示禁止直接删块。独立 GC 在宽限期后重查所有根和 pin，通过栅栏才产生删除任务。由 GC worker 在事务外对精确键执行 DELETE，不是数据库调用对象存储。不能确认就保留。</span><span class="lang-en">Unlinking writes a tombstone and change; the dashed red path forbids direct block deletion. Independent GC rechecks all roots and pins after grace and fences the generation. Its worker, not the database, then deletes the exact key outside the transaction. Without proof, keep the bytes.</span></figcaption>
       </div>
     </figure><h3><span class="lang-zh">标记只用于找候选，DELETING 才能阻止新增引用</span><span class="lang-en">Mark finds candidates; DELETING closes the adoption race</span></h3><div class="bilingual"><div class="lang-zh"><p>删除文件时，服务端先在 guard 事务中写入删除标记 tombstone 和变更日志。只要当前版本、30 天保留历史、回收站或冲突副本仍然有效，对应的 VersionBlock 就是回收必须保护的根引用；活跃会话和读取 pin 也会保护具体对象代际。标记阶段 mark 可以慢慢扫描候选，但真正删除前，必须在 guard 内<strong>重新</strong>检查完整的权威引用，不能只相信之前的扫描结果或对象年龄。</p><p>48 小时宽限期 grace 只留出故障恢复时间，不能阻止并发采用。第 3 帧的栅栏 fence，是把候选代际持久标记为 DELETING，同时写入删除任务 DeleteJob；所有新增采用和版本完成操作都必须要求对象为 READY。如果登记 pin 先完成，GC 会看到保护而拒绝删除；如果 GC 先完成栅栏，新 pin 就不能再引用旧代际。数据库锁不会一直持有到外部 DELETE 结束，其他对象代际仍可正常发布。</p></div><div class="lang-en"><p>Deletion first commits a guarded tombstone and change. VersionBlock roots cover current versions, retained history, trash and conflict copies; live sessions/read pins also protect generations. Slow marking can find candidates, but final deletion must <strong>recheck</strong> complete authoritative references under the guard, never trust an old scan or object age.</p><p>Grace of 48 h gives recovery time, not exclusion. Frame 3’s fence durably changes the candidate generation to DELETING and writes DeleteJob; every adoption/completion requires READY. If pinning wins, GC sees protection and refuses. If GC wins, new pins reject the old generation. No lock spans the external DELETE; other generations can publish.</p></div></div><pre data-language="Pseudocode · generation-fenced GC" data-kind="pseudocode" data-source="gc.pseudo"><code>fence_candidate(tenant, generation):
     // Trusted GC worker scope; every helper binds this tenant, never bare IDs.

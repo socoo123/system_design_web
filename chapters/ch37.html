@@ -8,19 +8,26 @@
   <link rel="stylesheet" href="../assets/css/style.css">
   <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261201">
   <style>
-    #ch37 .plot .storage-board { width: calc(var(--drawing-width) * clamp(.84px, .105cqi, 1px)); }
-    .storage-board text { fill: rgb(var(--fg-strong)); font: 640 21px var(--sans); font-variant-numeric: tabular-nums; }
-    .storage-board .note { font-size: 19px; font-weight: 530; }
-    .storage-board .key { font-size: 23px; font-weight: 740; }
-    .storage-board .inverse { fill: #fff; }
-    .storage-board .sand { fill: #AE8D6A36; stroke: #968371; stroke-width: 2; }
-    .storage-board .auxiliary { fill: #9F9CB74D; stroke: #858396; stroke-width: 2; }
-    .storage-board .authority { fill: #3D6083; stroke: #819FBD; stroke-width: 2; }
-    .storage-board .empty { fill: none; stroke: #968371; stroke-width: 1.8; stroke-dasharray: 4 5; }
-    .storage-board .risk { fill: #B5624F24; stroke: #B5624F; stroke-width: 2.5; stroke-dasharray: 7 4; }
-    .storage-board .rule { fill: none; stroke: rgb(var(--border-strong)); stroke-width: 1.6; }
-    .storage-board .route { fill: none; stroke: #70828D; stroke-width: 3; }
-    .storage-board .route-tip { fill: #70828D; }
+    #ch37 .dg-v2 .board { fill: rgb(var(--dg-text)); font: 500 16px var(--sans); font-variant-numeric: tabular-nums; text-anchor: middle; }
+    #ch37 .dg-v2 .sheet { fill: rgb(var(--dg-node)); stroke: rgb(var(--dg-node-line)); }
+    #ch37 .dg-v2 .slot { fill: rgb(var(--dg-ext)); stroke: rgb(var(--dg-node-line)); }
+    #ch37 .dg-v2 .record { fill: rgb(var(--dg-store-soft)); stroke: rgb(var(--dg-store)); stroke-width: 1.5; }
+    #ch37 .dg-v2 .pending { fill: rgb(var(--dg-async-soft)); stroke: rgb(var(--dg-async)); stroke-width: 1.5; }
+    #ch37 .dg-v2 .selected { fill: rgb(var(--dg-hot-soft)); stroke: rgb(var(--dg-hot)); stroke-width: 2; }
+    #ch37 .dg-v2 .risk { fill: rgb(var(--dg-fail-soft)); stroke: rgb(var(--dg-fail)); stroke-width: 1.8; stroke-dasharray: 6 4; }
+    #ch37 .dg-v2 .rule { fill: none; stroke: rgb(var(--dg-node-line)); stroke-width: 1.25; }
+    #ch37 .dg-v2 .route { fill: none; stroke: rgb(var(--dg-ink)); stroke-width: 1.8; }
+    #ch37 .dg-v2 .active { stroke: rgb(var(--dg-hot)); stroke-width: 2.5; }
+    #ch37 .dg-v2 .fault { stroke: rgb(var(--dg-fail)); stroke-width: 2; }
+    #ch37 .dg-v2 .dashed { stroke-dasharray: 6 4; }
+    #ch37 .dg-v2 .note { fill: rgb(var(--dg-muted)); font-size: 15px; }
+    #ch37 .dg-v2 .value { font: 600 16px var(--mono); }
+    #ch37 .dg-v2 .key { fill: rgb(var(--dg-store)); font-weight: 650; }
+    #ch37 .dg-v2 .focus-text { fill: rgb(var(--dg-hot-text)); font-weight: 680; }
+    #ch37 .dg-v2 .failure { fill: rgb(var(--dg-fail)); font-weight: 650; }
+    #ch37 .dg-v2 .result { font-size: 20px; font-weight: 680; }
+    [data-locale="both"] #ch37 .dg-v2 .pair > .lang-zh { transform: translateY(-10px); }
+    [data-locale="both"] #ch37 .dg-v2 .pair > .lang-en { transform: translateY(11px); font-size: 15px; }
   </style>
   <script src="../assets/js/boot.js"></script>
 </head>
@@ -49,15 +56,34 @@
 
 <section class="goal"><h2><span class="lang-zh">本章要点：先写清查询，再选择存储</span><span class="lang-en">Core: write the queries before choosing a store</span></h2><div class="bilingual"><div class="lang-zh"><ul><li><strong>按什么键、怎样查询：</strong>单条点查、短范围读取、全文候选检索、大对象读取和整列扫描，适合的数据聚集方式各不相同。</li><li><strong>哪些状态必须一起提交：</strong>订单、库存和幂等结果必须一起成功或失败，不能用两次 put 或先查后写来替代这个保证。</li><li><strong>成功响应承诺什么：</strong>分清本地 WAL 已持久、远端副本已持久、数据已回放可读，以及灾难时可能丢失多少数据（RPO），再比较引擎放大和运维成本。</li></ul></div><div class="lang-en"><ul><li><strong>Access key and query shape:</strong> point lookup, short range, term candidates, blobs and column scans need different locality.</li><li><strong>One-commit invariants:</strong> make order, stock and idempotency succeed together; two puts or a precheck cannot substitute.</li><li><strong>What success promises:</strong> separate local WAL, remote durability, replay visibility and disaster RPO before comparing engine amplification and operations.</li></ul></div></div></section>
 <section><h2><span class="lang-zh">先明确负载和访问路径</span><span class="lang-en">Fix the workload and access paths</span></h2><div class="bilingual"><div class="lang-zh"><p><strong>本章以结账为主场景。</strong>假设平均每秒 40 笔，峰值为平均的 8 倍，即每秒 320 笔；每笔保存 1,500 B 的订单快照，并写入两项各 40 B 的索引。确认订单时按 order_id 点查，列订单时按 user_id 查询，扣库存时则按 sku 检查条件后更新。这里选择事务型行存，是因为这些状态必须在同一次事务中提交；峰值为 320 笔/s，并不能证明单库足以承载。</p><p>先把一个主库、两份异步副本作为待验证方案。一年的订单快照和所列索引约占 1.993 TB/份；三份在线副本加一份紧凑备份，约需 7.97 TB。若把在线副本保留旧版本的开销按 1.5 倍计算，总计约 10.96 TB。其他表、日志、空闲空间和备份历史还要另算。确认订单时，应读取当前主库并开启新的读视图；只有允许最多滞后一秒的列表，才考虑从副本读取。</p></div><div class="lang-en"><p><strong>The running workload is checkout.</strong> Assume 40 transactions/s on average, an 8× peak of 320/s, a 1,500 B snapshot and two 40 B index entries. Confirm by order_id, list by user_id, and decrement stock conditionally by sku. A transactional row store joins these changes in one commit; 320 alone proves no capacity limit.</p><p>Evaluate one primary and two async replicas. Annual snapshots plus the specified indexes total about 1.993 TB/copy: three live copies and one compact backup need 7.97 TB, or 10.96 TB with a 1.5× live-version factor. Other tables, logs, free space and backup history are extra. Confirmation uses the current primary and a fresh read view; stale-allowed lists may use replicas.</p></div></div><details><summary><span class="lang-zh">A1–A12：这些教学假设会影响哪些决定</span><span class="lang-en">A1–A12: teaching assumptions and decisions</span></summary>    <table><thead><tr><th><span class="lang-zh">假设</span><span class="lang-en">Assumption</span></th><th><span class="lang-zh">数量</span><span class="lang-en">Quantity</span></th><th><span class="lang-zh">会影响什么决定</span><span class="lang-en">Decision it changes</span></th></tr></thead><tbody><tr><td><span class="lang-zh">A1 · 结账速率</span><span class="lang-en">A1 · checkout rate</span></td><td><span class="lang-zh">平均 40 笔/s，峰值为 40×8=320 笔/s</span><span class="lang-en">40/s avg, ×8=320/s peak</span></td><td><span class="lang-zh">这是教学负载，真实事务吞吐仍需实测</span><span class="lang-en">Teaching load; benchmark real transaction throughput</span></td></tr><tr><td><span class="lang-zh">A2 · 订单快照</span><span class="lang-en">A2 · order snapshot</span></td><td><span class="lang-zh">每笔 1,500 B，保留 365 天；两项索引各 40 B</span><span class="lang-en">1,500 B, 365 days; two 40 B index entries</span></td><td><span class="lang-zh">订单明细、库存、幂等记录与日志另算</span><span class="lang-en">Lines, stock, idempotency and logs are extra</span></td></tr><tr><td><span class="lang-zh">A3 · 读负载</span><span class="lang-en">A3 · read load</span></td><td><span class="lang-zh">每笔订单对应 20 次读：平均 800 QPS，峰值 6,400 QPS</span><span class="lang-en">20 reads/order: 800 / 6,400 QPS</span></td><td><span class="lang-zh">确认订单和查询列表使用不同的读路由</span><span class="lang-en">Route confirmation separately from lists</span></td></tr><tr><td><span class="lang-zh">A4 · 工作目标</span><span class="lang-en">A4 · working goals</span></td><td><span class="lang-zh">可用性 99.9%，p99&lt;300 ms；列表最多滞后 1 s，搜索最多滞后 5 s</span><span class="lang-en">99.9%, p99&lt;300 ms; lists 1 s, search 5 s</span></td><td><span class="lang-zh">图中仅等待本地持久化，再异步复制，因此仍有灾难丢写窗口</span><span class="lang-en">Local durable/async demonstration retains a disaster RPO window</span></td></tr><tr><td><span class="lang-zh">A5 · 副本与旧版本</span><span class="lang-en">A5 · copies and versions</span></td><td><span class="lang-zh">3 份在线副本，1 份紧凑备份；在线数据按 1.5 倍计</span><span class="lang-en">3 live copies, 1 compact backup; live data ×1.5</span></td><td><span class="lang-zh">这里只规划订单快照和所列索引的空间</span><span class="lang-en">Plan only snapshots and listed indexes</span></td></tr><tr><td><span class="lang-zh">A6 · 页写模型</span><span class="lang-en">A6 · page-write model</span></td><td><span class="lang-zh">每页 8 KiB；每笔快照及两项索引各产生一个脏页</span><span class="lang-en">8 KiB; one page per snapshot and each index</span></td><td><span class="lang-zh">这是简化模型，不能作为整个事务的磁盘写入上界</span><span class="lang-en">Simplification, not whole-transaction disk upper bound</span></td></tr><tr><td><span class="lang-zh">A7 · 热点</span><span class="lang-en">A7 · hot sku</span></td><td><span class="lang-zh">某个 sku 占结账量的 30%；平均持锁时间为 10 ms</span><span class="lang-en">30% of checkouts; mean lock hold 10 ms</span></td><td><span class="lang-zh">每秒 96 次更新、0.96 的串行占用仍需实测验证</span><span class="lang-en">96/s and 0.96 serial occupancy need validation</span></td></tr><tr><td><span class="lang-zh">A8 · 聊天</span><span class="lang-en">A8 · chat</span></td><td><span class="lang-zh">每秒 2,000 条消息，每条 400 B；查询最近 50 条</span><span class="lang-en">2,000 messages/s, 400 B each; latest 50</span></td><td><span class="lang-zh">按会话和时间桶聚集数据；单个热点仍需分散</span><span class="lang-en">Conversation/time bucket; hot current buckets still need spreading</span></td></tr><tr><td><span class="lang-zh">A9 · 单键示例</span><span class="lang-en">A9 · one-key example</span></td><td><span class="lang-zh">N=3，R=W=2；每份会话数据 1 KB，负载为 6,400 QPS</span><span class="lang-en">N=3, R=W=2; 1 KB sessions at 6,400 QPS</span></td><td><span class="lang-zh">本例另行约定 ACK 表示已持久化；安全性与容量仍需验证</span><span class="lang-en">Durable ACKs are assumed here; safety/capacity still unproved</span></td></tr><tr><td><span class="lang-zh">A10 · 倒排</span><span class="lang-en">A10 · inverted index</span></td><td><span class="lang-zh">每篇文档有 80 个倒排条目（posting），每个 20 B</span><span class="lang-en">80 postings/document, 20 B each</span></td><td><span class="lang-zh">词典、词位置、删除记录与副本另算</span><span class="lang-en">Dictionary, positions, deletions and replicas are extra</span></td></tr><tr><td><span class="lang-zh">A11 · 列扫描</span><span class="lang-en">A11 · column scan</span></td><td><span class="lang-zh">每行金额 8 B、状态 1 B；按未压缩字节估算</span><span class="lang-en">Amount 8 B, status 1 B; uncompressed</span></td><td><span class="lang-zh">原始字节量的比例不能当作延迟倍数</span><span class="lang-en">Raw-byte ratio is not a latency factor</span></td></tr><tr><td><span class="lang-zh">A12 · 引擎预算</span><span class="lang-en">A12 · engine budget</span></td><td><span class="lang-zh">输入 10 MB/s，磁盘写入预算 100 MB/s；WA 分别取 6 和 12</span><span class="lang-en">Input 10 MB/s; disk-write budget 100 MB/s; WA 6 or 12</span></td><td><span class="lang-zh">这些都是条件示例；WA 包含 WAL、刷表和合并的写入</span><span class="lang-en">Conditional example; WA includes WAL, flush and compaction</span></td></tr></tbody></table></details><details><summary><span class="lang-zh">复算容量、页写入量与热点压力</span><span class="lang-en">Recalculate capacity, page writes and the hot key</span></summary><div class="bilingual"><div class="lang-zh"><p>先按平均速率算订单量：40×86,400=3,456,000 笔/天，再乘 365，得到 1,261,440,000 笔/年。订单快照占 1,261,440,000×1,500 B=1.89216 TB，两项索引占 1,261,440,000×80 B=0.1009152 TB，合计 1.9930752 TB/份。三份在线副本加一份备份为 1.9930752×4=7.9723008 TB；若在线副本按 1.5 倍计入旧版本，则为 1.9930752×(3×1.5+1)=10.9619136 TB。这里的 TB、MB 使用十进制单位；8 KiB 则是 8,192 B。</p><p>峰值下，新增快照的字节量为 320×1,500=480,000 B/s=0.48 MB/s。A6 假设每笔产生三个 8 KiB 脏页，得到 320×3×8,192=7,864,320 B/s≈7.86 MB/s，是新增快照字节量的 16.384 倍。模型未计入 WAL、订单明细、库存修改和页分裂等写入；多次修改合并到同一页，也会改变实际写量。因此，这既不是整个事务的磁盘写入上界，也不是对示例数据库实际页数的测量。</p><p>每笔订单对应 20 次读，得到平均 800 QPS、峰值 6,400 QPS。还不知道单机查询的真实成本，以及节点故障后其余节点要承受的负载，就无法据此确定缓存或副本的台数。热点 sku 的更新速率为 320×30%=96 次/s；若平均持锁 10 ms，这把锁的串行占用为 96×0.010=0.96，仍须实测排队和尾延迟。增加读副本不会分散这把写锁。</p></div><div class="lang-en"><p>40×86,400=3,456,000 orders/day; ×365=1,261,440,000/year. ×1,500 B gives 1.89216 TB; ×80 B adds 0.1009152 TB of indexes: total 1.9930752 TB. Four copies give 7.9723008 TB; ×(3×1.5+1) gives 10.9619136 TB. TB/MB are decimal; 8 KiB is 8,192 B.</p><p>Peak new payload is 320×1,500=480,000 B/s=0.48 MB/s. A6 assumes three dirty 8 KiB pages: 320×3×8,192=7,864,320 B/s≈7.86 MB/s, or 16.384×. WAL, lines, stock and splits are omitted; coalescing also changes actual writes. This is neither a whole-transaction disk bound nor a page measurement of the example database.</p><p>Twenty reads/order give 800 average and 6,400 peak QPS. Without measured query cost and survivor load, these do not determine cache or replica count. A 30% hot sku gets 96 updates/s; an assumed 10 ms mean lock hold gives 0.96 serial occupancy. Measure queueing and tail latency; read replicas do not spread this write lock.</p></div></div></details><h3><span class="lang-zh">按访问方式筛选候选，逐项确认能力</span><span class="lang-en">Use access shapes to shortlist candidates</span></h3><table><thead><tr><th><span class="lang-zh">访问键与查询方式</span><span class="lang-en">Access key / query</span></th><th><span class="lang-zh">本章候选</span><span class="lang-en">Candidate here</span></th><th><span class="lang-zh">必须验证的保证</span><span class="lang-en">Required boundary</span></th></tr></thead><tbody><tr><td><span class="lang-zh">按 order_id 点查，按 user_id 列表，按 sku 检查库存条件</span><span class="lang-en">order_id; user_id list; sku predicate</span></td><td><span class="lang-zh">事务型行存；也可评估事务型 KV</span><span class="lang-en">Transactional row store; transactional KV is also a candidate</span></td><td><span class="lang-zh">订单、明细、库存与幂等结果必须同一次提交</span><span class="lang-en">Order/lines/stock/idempotency in one commit</span></td></tr><tr><td><span class="lang-zh">按单键 get/put，业务允许合并版本</span><span class="lang-en">Single-key get/put; mergeable versions</span></td><td><span class="lang-zh">Dynamo 风格 KV</span><span class="lang-en">Dynamo-style KV</span></td><td><span class="lang-zh">明确副本成员集合、版本合并规则与 ACK 含义</span><span class="lang-en">Membership, version merge and ACK meaning</span></td></tr><tr><td><span class="lang-zh">按会话或序列读取有界时间范围</span><span class="lang-en">Conversation/series + bounded time range</span></td><td><span class="lang-zh">复合索引或有序宽表</span><span class="lang-en">Composite index or sorted wide rows</span></td><td><span class="lang-zh">按键聚集所需数据；本例只保证单行原子性</span><span class="lang-en">Key locality; this example has single-row atomicity</span></td></tr><tr><td><span class="lang-zh">对许多行中的少数字段做聚合</span><span class="lang-en">Aggregate a few fields across many rows</span></td><td><span class="lang-zh">按列条带读取的分析路径</span><span class="lang-en">Column-striped analytical path</span></td><td><span class="lang-zh">固定快照，收齐完整片段，去重后再合计</span><span class="lang-en">Snapshot, complete fragments and deduplicated sum</span></td></tr><tr><td><span class="lang-zh">按对象 id 读取大块字节</span><span class="lang-en">Large bytes by id</span></td><td><span class="lang-zh">对象体 + 元数据</span><span class="lang-en">Object body + metadata</span></td><td><span class="lang-zh">核验准确的对象版本，由元数据决定是否发布</span><span class="lang-en">Exact-version verification; metadata publication</span></td></tr><tr><td><span class="lang-zh">按词检索候选文档</span><span class="lang-en">Term → candidate documents</span></td><td><span class="lang-zh">从权威源数据派生的倒排索引</span><span class="lang-en">Inverted index derived from authority</span></td><td><span class="lang-zh">用 outbox 保留待办，处理版本和删除，查询时回源校验</span><span class="lang-en">Outbox, version/delete and source validation</span></td></tr></tbody></table><div class="bilingual"><div class="lang-zh"><p>数据模型、行列布局、B+Tree 或 LSM 引擎，以及复制协议，分别回答不同的问题。文档模型适合按聚合整体取用数据，图模型适合频繁沿关系展开，向量索引用于相似度检索，既可能走精确路径，也可能走近似路径。是否支持事务、条件写和过滤，仍要逐项验证，不能只看它使用 JSON、SQL，或被归为 NoSQL 就下结论。</p></div><div class="lang-en"><p>Data model, row/column layout, B+Tree/LSM engine and replication protocol are separate axes. Documents suit aggregate retrieval; graphs suit frequent relationship traversal; vector indexes support similarity search with exact or approximate paths. Verify transactions, conditional writes and filtering separately instead of inferring them from JSON, SQL or NoSQL labels.</p></div></div></section>
-<section><h2><span class="lang-zh">行存：让必须同成败的状态一起提交</span><span class="lang-en">Row store: put invariants in one commit</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">行存：让必须同成败的状态一起提交</span><span class="lang-en">Row store: put invariants in one commit</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">先确定结账请求</span><span class="lang-en">Start with the checkout request</span></p>
         <div class="plot">
-          <svg viewBox="0 0 550 297" class="board" style="--drawing-width:550" role="img" aria-labelledby="d1s1t d1s1d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s1t d1s1d">
             <title id="d1s1t">先确定结账请求 / Start with the checkout request</title>
             <desc id="d1s1d">客户端以调用方身份和幂等键发起订单请求，此时尚未选择存储。 The caller submits POST /orders with a caller-scoped key before any storage choice.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d1s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d1s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d1s1.parchment.svg" x="0" y="9" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d1s1.dracula.svg" x="0" y="9" width="714" height="106"/>
+            <rect x="25" y="124" width="664" height="226" rx="10" class="sheet"/>
+            <path class="rule" d="M25 187 H689 M263 124 V350"/>
+            <g class="pair key" text-anchor="start"><text x="45" y="161" class="lang-zh">幂等作用域</text><text x="45" y="161" class="lang-en">Idempotency scope</text></g>
+            <g class="pair key" text-anchor="start"><text x="284" y="161" class="lang-zh">绑定完整请求</text><text x="284" y="161" class="lang-en">Bind the full request</text></g>
+            <text x="45" y="222" class="note" text-anchor="start">caller</text>
+            <text x="241" y="222" class="value" text-anchor="end">C7</text>
+            <text x="45" y="265" class="note" text-anchor="start">key</text>
+            <text x="241" y="265" class="value" text-anchor="end">K1</text>
+            <text x="144" y="319" class="value focus-text result">(C7, K1)</text>
+            <text x="284" y="222" class="note" text-anchor="start">delivery_ref</text>
+            <text x="669" y="222" class="value" text-anchor="end">D9</text>
+            <text x="284" y="265" class="note" text-anchor="start">sku × qty</text>
+            <text x="669" y="265" class="value" text-anchor="end">A × 1 + A × 1</text>
+            <g class="pair note" text-anchor="start"><text x="284" y="316" class="lang-zh">校验、合并、排序</text><text x="284" y="316" class="lang-en">Validate, merge, sort</text></g>
+            <text x="669" y="319" class="value key" text-anchor="end">A × 2</text>
+            <g class="pair"><text x="357" y="397" class="lang-zh">同键重试必须带回相同参数</text><text x="357" y="397" class="lang-en">Retry the same key with the same inputs.</text></g>
+            <path class="rule" d="M25 432 H689"/>
+            <text x="25" y="475" class="result" text-anchor="start">A1 · 40/s × 8 = 320 txn/s</text>
+            <g class="pair note" text-anchor="end"><text x="689" y="475" class="lang-zh">峰值不能决定存储选型</text><text x="689" y="475" class="lang-en">Peak rate alone cannot select a store.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">先画结账入口：Client 调用 Order App。峰值每秒 320 笔事务来自假设 A1，此时还没有决定由哪一种存储保存状态。</span><span class="lang-en">Start at checkout. The 320 txn/s peak is assumption A1; state has not yet been assigned to a store.</span></figcaption>
@@ -65,11 +91,20 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">提交等的是 WAL 屏障</span><span class="lang-en">What makes a commit durable?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 820 635" class="board" style="--drawing-width:820" role="img" aria-labelledby="d1s2t d1s2d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s2t d1s2d">
             <title id="d1s2t">提交等的是 WAL 屏障 / What makes a commit durable?</title>
             <desc id="d1s2d">主库在同一事务中检查并扣库存、插入订单；提交回执等待所需 WAL 屏障，不等所有数据页回刷。 The order and conditional stock change share one transaction. The commit reply requires durable WAL, not flushed data pages.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d1s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d1s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d1s2.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch37/d1s2.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <rect x="109" y="195" width="144" height="202" rx="8" class="record dashed"/>
+            <text x="181" y="227" class="value key">TX · O42</text>
+            <g class="pair note"><text x="181" y="271" class="lang-zh">库存条件</text><text x="181" y="271" class="lang-en">Stock predicate</text></g>
+            <text x="181" y="307" class="value">on_hand ≥ 2</text>
+            <text x="181" y="341" class="value key">A : 3 → 1</text>
+            <g class="pair"><text x="181" y="376" class="lang-zh">更新 1 行</text><text x="181" y="376" class="lang-en">1 row changed</text></g>
+            <g class="pair key"><text x="533" y="135" class="lang-zh">主库本地日志</text><text x="533" y="135" class="lang-en">Local WAL</text></g>
+            <g class="pair note"><text x="533" y="186" class="lang-zh">不等副本</text><text x="533" y="186" class="lang-en">No replica wait</text></g>
+            <g class="pair note"><text x="533" y="454" class="lang-zh">数据页可稍后刷</text><text x="533" y="454" class="lang-en">Pages may lag</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">加入主行存，因为库存条件和订单必须一起成功或失败。提交要等待 WAL 达到所需的持久化屏障，不必逐笔刷完所有数据页。</span><span class="lang-en">Add Primary because stock and order must succeed together. Commit waits for the required durable WAL barrier, not every data-page flush.</span></figcaption>
@@ -77,11 +112,22 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">回执丢失，重试不再扣库存</span><span class="lang-en">A lost receipt must not charge stock twice</span></p>
         <div class="plot">
-          <svg viewBox="0 0 920 923" class="board" style="--drawing-width:920" role="img" aria-labelledby="d1s3t d1s3d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s3t d1s3d">
             <title id="d1s3t">回执丢失，重试不再扣库存 / A lost receipt must not charge stock twice</title>
             <desc id="d1s3d">订单、明细、条件扣库存、两项索引和唯一键结果一并提交。相同调用方、键和请求重试时，服务返回原订单。 The order, lines, stock, two indexes and unique-key result commit together. A retry of the same request returns the stored order.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d1s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d1s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d1s3.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch37/d1s3.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <rect x="458" y="92" width="150" height="148" rx="8" class="record dashed"/>
+            <text x="533" y="118" class="value key">TX · O42</text>
+            <g class="pair"><text x="533" y="149" class="lang-zh">订单、明细</text><text x="533" y="149" class="lang-en">Order + lines</text></g>
+            <g class="pair"><text x="533" y="185" class="lang-zh">条件扣减、双索引</text><text x="533" y="185" class="lang-en">Stock −2 · 2 idx</text></g>
+            <g class="pair"><text x="533" y="221" class="lang-zh">唯一键回执</text><text x="533" y="221" class="lang-en">Unique receipt</text></g>
+            <path class="rule dashed" d="M25 289 H689"/>
+            <g class="pair failure"><text x="357" y="269" class="lang-zh">客户端超时</text><text x="357" y="269" class="lang-en">Client timeout</text></g>
+            <text x="533" y="331" class="value">(C7, K1)</text>
+            <text x="533" y="366" class="key">CREATED</text>
+            <text x="533" y="398" class="value">order_id: O42</text>
+            <g class="pair focus-text"><text x="533" y="456" class="lang-zh">不再扣库存</text><text x="533" y="456" class="lang-en">No second debit</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">再把幂等记录和索引纳入同一事务。若回执丢失，客户端用同一个键重试，就能找到原订单；主库提交确认返回 Order App 后，由应用向客户端返回 201。</span><span class="lang-en">Include the idempotency record and indexes in the transaction. Retry the same key after a lost receipt to find the original order. The 201 returns through Order App.</span></figcaption>
@@ -89,11 +135,20 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">写入主库，列表可另选读副本</span><span class="lang-en">Separate write authority from list capacity</span></p>
         <div class="plot">
-          <svg viewBox="0 0 640 424" class="board" style="--drawing-width:640" role="img" aria-labelledby="d1s4t d1s4d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s4t d1s4d">
             <title id="d1s4t">写入主库，列表可另选读副本 / Separate write authority from list capacity</title>
             <desc id="d1s4d">上排是订单服务到主库的事务路径；下排是同一服务读取符合滞后预算的副本。主库异步发送 WAL，不等副本才确认。 The same app writes to the primary and may list from eligible replicas. Asynchronous WAL shipping is outside the commit acknowledgement.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d1s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d1s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d1s4.parchment.svg" x="0" y="16" width="714" height="254"/>
+            <image class="night" href="../assets/diagrams/ch37/d1s4.dracula.svg" x="0" y="16" width="714" height="254"/>
+            <g class="pair note" text-anchor="start"><text x="25" y="147" class="lang-zh">同一个订单服务</text><text x="25" y="147" class="lang-en">Same Order App</text></g>
+            <rect x="25" y="289" width="664" height="94" rx="8" class="record"/>
+            <text x="139" y="324" class="value key">order_id</text>
+            <text x="139" y="359" class="value">O42</text>
+            <path class="rule" d="M252 304 V368"/>
+            <g class="pair"><text x="469" y="343" class="lang-zh">提交只等本地 WAL，不等副本回放</text><text x="469" y="343" class="lang-en">Commit waits for local WAL, not replica replay.</text></g>
+            <text x="25" y="425" class="result" text-anchor="start">A3 · 800 → 6,400 QPS</text>
+            <g class="pair note" text-anchor="end"><text x="689" y="424" class="lang-zh">两份副本不等于容量已足够</text><text x="689" y="424" class="lang-en">Two replicas do not prove read capacity.</text></g>
+            <g class="pair key"><text x="357" y="480" class="lang-zh">列表要用可信回放水位验证滞后</text><text x="357" y="480" class="lang-en">Check list lag against a trusted replay watermark.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">左列是同一订单服务的两种访问。上排向主库提交；列表可在一秒滞后预算内走副本。主库向两份副本异步复制 WAL（虚线），不为这两份副本等待提交确认。副本数不证明读取容量。</span><span class="lang-en">The left column shows two uses of the same app. Writes go to Primary; lists may use a replica within the one-second budget. Dashed WAL shipping to two peers is asynchronous, not a commit barrier or proof of read capacity.</span></figcaption>
@@ -101,34 +156,31 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">确认和列表有不同的新鲜度要求</span><span class="lang-en">Two reads, two freshness contracts</span></p>
         <div class="plot">
-          <svg viewBox="0 0 840 312" class="board storage-board" style="--drawing-width:840" role="img" aria-labelledby="d1s5t d1s5d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s5t d1s5d">
             <title id="d1s5t">确认和列表有不同的新鲜度要求 / Two reads, two freshness contracts</title>
             <desc id="d1s5d">确认读使用当前主库的新读视图；仅在滞后符合一秒预算时才从异步副本读取列表。本地持久不等于灾后零丢失。 Confirmation requires a fresh primary view. Lists may use a replica within the one-second budget. Asynchronous copies do not promise zero disaster loss.</desc>
-            <text x="22" y="31" text-anchor="start" class="ink">读请求 / Read</text>
-            <text x="258" y="31" text-anchor="start" class="ink">读目标 / Target</text>
-            <text x="526" y="31" text-anchor="start" class="ink">准入条件 / Guard</text>
-            <path d="M20 45 H820" class="rule"/>
-            <rect x="20" y="62" width="204" height="72" rx="8" class="sand"/>
-            <text x="122" y="92" text-anchor="middle" class="ink">确认订单</text>
-            <text x="122" y="118" text-anchor="middle" class="ink">Confirm order</text>
-            <rect x="251" y="62" width="242" height="72" rx="8" class="authority"/>
-            <text x="372" y="92" text-anchor="middle" class="inverse">当前主库</text>
-            <text x="372" y="118" text-anchor="middle" class="inverse">Current primary</text>
-            <rect x="520" y="62" width="298" height="72" rx="8" class="auxiliary"/>
-            <text x="669" y="92" text-anchor="middle" class="ink">新的读视图</text>
-            <text x="669" y="118" text-anchor="middle" class="ink">Fresh read view</text>
-            <rect x="20" y="149" width="204" height="72" rx="8" class="sand"/>
-            <text x="122" y="179" text-anchor="middle" class="ink">订单列表</text>
-            <text x="122" y="205" text-anchor="middle" class="ink">List orders</text>
-            <rect x="251" y="149" width="242" height="72" rx="8" class="auxiliary"/>
-            <text x="372" y="179" text-anchor="middle" class="ink">异步副本</text>
-            <text x="372" y="205" text-anchor="middle" class="ink">Read replica</text>
-            <rect x="520" y="149" width="298" height="72" rx="8" class="auxiliary"/>
-            <text x="669" y="179" text-anchor="middle" class="ink">可证滞后 ≤ 1 秒</text>
-            <text x="669" y="205" text-anchor="middle" class="ink">Known lag ≤ 1 s</text>
-            <path d="M20 244 H820" class="rule"/>
-            <text x="21" y="270" text-anchor="start" class="note">确认不能走滞后副本；本地 WAL 持久不等于异地副本持久。</text>
-            <text x="21" y="296" text-anchor="start" class="note">No stale confirmation. Local WAL durability does not imply replica durability.</text>
+            <g class="pair note"><text x="124" y="49" class="lang-zh">读请求</text><text x="124" y="49" class="lang-en">Read</text></g>
+            <g class="pair note"><text x="350" y="49" class="lang-zh">读目标</text><text x="350" y="49" class="lang-en">Target</text></g>
+            <g class="pair note"><text x="580" y="49" class="lang-zh">准入条件</text><text x="580" y="49" class="lang-en">Guard</text></g>
+            <path class="rule" d="M25 80 H689"/>
+            <rect x="25" y="100" width="198" height="92" rx="8" class="sheet"/>
+            <rect x="245" y="100" width="210" height="92" rx="8" class="selected"/>
+            <rect x="477" y="100" width="212" height="92" rx="8" class="record"/>
+            <g class="pair"><text x="124" y="131" class="lang-zh">确认订单</text><text x="124" y="131" class="lang-en">Confirm order</text></g>
+            <text x="124" y="176" class="value">order_id: O42</text>
+            <g class="pair focus-text"><text x="350" y="151" class="lang-zh">当前主库</text><text x="350" y="151" class="lang-en">Current primary</text></g>
+            <g class="pair key"><text x="583" y="151" class="lang-zh">新读视图</text><text x="583" y="151" class="lang-en">Fresh read view</text></g>
+            <rect x="25" y="207" width="198" height="92" rx="8" class="sheet"/>
+            <rect x="245" y="207" width="210" height="92" rx="8" class="record"/>
+            <rect x="477" y="207" width="212" height="92" rx="8" class="record"/>
+            <g class="pair"><text x="124" y="238" class="lang-zh">订单列表</text><text x="124" y="238" class="lang-en">List orders</text></g>
+            <text x="124" y="283" class="value">user_id</text>
+            <g class="pair key"><text x="350" y="258" class="lang-zh">异步副本</text><text x="350" y="258" class="lang-en">Async replica</text></g>
+            <g class="pair key"><text x="583" y="258" class="lang-zh">可证滞后 ≤ 1 秒</text><text x="583" y="258" class="lang-en">Known lag ≤ 1 s</text></g>
+            <g class="pair"><text x="357" y="339" class="lang-zh">滞后未知或超标：回主库读列表，或明确失败</text><text x="357" y="339" class="lang-en">Unknown or excessive lag: read the list from Primary or fail.</text></g>
+            <rect x="25" y="380" width="664" height="105" rx="8" class="risk"/>
+            <g class="pair failure"><text x="357" y="415" class="lang-zh">滞后副本不能确认订单</text><text x="357" y="415" class="lang-en">No confirmation on a stale replica.</text></g>
+            <g class="pair"><text x="357" y="460" class="lang-zh">主库永久损坏，已确认但未复制的写入仍可能丢失</text><text x="357" y="460" class="lang-en">Permanent primary loss can erase unreplicated, acknowledged writes.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">最后明确拒绝的路径：不能把确认订单的请求送到滞后副本，确认读应回到当前主库。如果主库遭到灾难性损坏，已经确认、但尚未复制出去的写入仍可能丢失。</span><span class="lang-en">Reject confirmation on a lagging replica. Read confirmation from the current Primary. Catastrophic primary loss can still lose acknowledged WAL not yet replicated.</span></figcaption>
@@ -172,15 +224,31 @@
     ROLLBACK if transaction is still active
     return UNKNOWN_OR_RETRY_SAME_KEY  # Never claim a new successful order.
 </code></pre><div class="bilingual"><div class="lang-zh"><p><code>UPDATE ... on_hand&gt;=qty</code> 的受影响行数必须恰好为 1。如果第二个 sku 库存不足，就回滚到保存点（savepoint），撤销此前的库存扣减和订单，再提交一份稳定的 OUT_OF_STOCK 拒绝回执。即使后来补货，同键重试仍返回这次拒绝；只有新的业务意图才使用新键。成功结果与库存修改在同一事务中提交，PENDING 不会被提交。示例不清理幂等记录，真实系统的保留期则必须覆盖重试和恢复窗口。</p></div><div class="lang-en"><p>Require exactly one affected row from <code>UPDATE ... on_hand&gt;=qty</code>. If the second sku fails, the savepoint undoes earlier decrements and the order, then the transaction stores a stable OUT_OF_STOCK receipt. Restocking does not change that key’s result; new intent uses a new key. Successful results and stock commit together; PENDING is never committed. The demo never expires dedupe records; real retention must cover retry/recovery windows.</p></div></div><table><thead><tr><th><span class="lang-zh">请求场景</span><span class="lang-en">Trace</span></th><th><span class="lang-zh">结果与恢复方式</span><span class="lang-en">Outcome and recovery</span></th></tr></thead><tbody><tr><td><span class="lang-zh">两个客户端都先读到最后 1 件，再各自写回 0</span><span class="lang-en">Two clients each pre-read the last item, then write 0</span></td><td><span class="lang-zh">可能创建两笔订单，却只扣掉 1 件库存；库存条件必须在事务内执行更新时检查</span><span class="lang-en">Can create two orders after only one decrement; execute the predicate inside the transaction</span></td></tr><tr><td><span class="lang-zh">不同幂等键的请求并发争抢最后一件</span><span class="lang-en">Different keys race for the last item</span></td><td><span class="lang-zh">只有一个请求得到 CREATED，其余得到 OUT_OF_STOCK；库存不能变成负数</span><span class="lang-en">One CREATED; others OUT_OF_STOCK; stock cannot become negative</span></td></tr><tr><td><span class="lang-zh">同一 caller/key 的请求并发到达</span><span class="lang-en">Concurrent same caller/key</span></td><td><span class="lang-zh">只提交一次业务效果，所有重试都读取同一份回执</span><span class="lang-en">One effect; retries read the same receipt</span></td></tr><tr><td><span class="lang-zh">COMMIT 已成功，但 201 响应丢失</span><span class="lang-en">COMMIT succeeds; 201 is lost</span></td><td><span class="lang-zh">调用方无法确定结果，应保留原键查询回执，不能换键再次扣库存</span><span class="lang-en">Unknown to caller; recover by the same key instead of decrementing under a new key</span></td></tr><tr><td><span class="lang-zh">主库连接仍在使用旧快照</span><span class="lang-en">Primary connection retains an old snapshot</span></td><td><span class="lang-zh">即使读取主库，也可能看不到新订单；确认读必须开启足够新的读视图</span><span class="lang-en">Even the primary can miss the order; confirmation needs a fresh-enough read view</span></td></tr></tbody></table><h3><span class="lang-zh">分清本地持久、复制完成与灾难 RPO</span><span class="lang-en">Local durability, replication and disaster RPO</span></h3><div class="bilingual"><div class="lang-zh"><p>WAL 先达到所需的持久化屏障，数据页可以稍后回刷；提交成功不要求逐笔刷完所有数据页。<a href="#ref-wal">[7]</a> 图中只等待本地持久化，再异步复制。如果主库磁盘永久损坏，订单和幂等记录都可能丢失；重试无法重建尚未复制的事务，此时需要业务对账。如果提交前已经明确事务未提交，就回滚；如果在提交前后断连，调用方应先按原键恢复结果，不能武断地宣布失败。</p></div><div class="lang-en"><p>The required durable WAL barrier precedes persistent data-page flush; commit need not flush every data page.<a href="#ref-wal">[7]</a> This diagram waits only for local durability and replicates asynchronously. Permanent primary-disk loss can lose both orders and dedupe records; retries cannot reconstruct an unreplicated transaction. Reconcile business effects. A known pre-commit abort rolls back; a disconnect across commit is unknown until same-key recovery.</p></div></div><div class="bilingual"><div class="lang-zh"><p>若要承诺已确认的写入能幸存单机故障，就要等待位于相应故障域的同步副本完成持久化，隔离旧主，并且只提升达到所需屏障的副本；这仍不涵盖所有地域同时丢失的情况。<a href="#ref-replication">[8]</a> 副本收到日志、写入操作系统、持久落盘，以及回放后可读，是不同阶段。PostgreSQL 18 的 <code>remote_apply</code> 会等待同步副本回放，但读取方仍需结束旧快照。列表最多滞后一秒也是目标，异步复制不会自动兑现它；如果没有可信的回放或变更水位，就无法证明数据最多陈旧多久，超出允许范围时应回主库读取，或明确返回失败。</p></div><div class="lang-en"><p>To survive a host loss without losing acknowledged writes, wait for durable synchronous copies in the required failure domains, fence the old primary and promote only an eligible replica. This does not cover loss of every region.<a href="#ref-replication">[8]</a> Received, OS-written, durable and replay-visible are distinct. PostgreSQL18 <code>remote_apply</code> waits for synchronous replay, but readers must still leave old snapshots. A one-second list target is not automatic with async replication: without trusted replay/change watermarks, maximum staleness is unproved; route over-budget reads to the primary or fail explicitly.</p></div></div></section>
-<section><h2><span class="lang-zh">单键 KV：先说明副本集合和 ACK 的含义</span><span class="lang-en">Single-key KV: name membership and ACK meaning</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">单键 KV：先说明副本集合和 ACK 的含义</span><span class="lang-en">Single-key KV: name membership and ACK meaning</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">按键 K 找到首选集合</span><span class="lang-en">Route one key, not a transaction</span></p>
         <div class="plot">
-          <svg viewBox="0 0 315 624" class="board" style="--drawing-width:315" role="img" aria-labelledby="d2s1t d2s1d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s1t d2s1d">
             <title id="d2s1t">按键 K 找到首选集合 / Route one key, not a transaction</title>
             <desc id="d2s1d">调用方向单键协调者发起 GET 或 PUT(K)。协调者按 K 选出首选副本集 {N1,N2,N3}；此处只选成员，未发副本 RPC，不做跨商品库存事务。 The client submits GET or PUT(K) to the one-key coordinator, which selects {N1,N2,N3} by key. This is member selection, not replica RPCs or a multi-item stock transaction.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d2s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d2s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d2s1.parchment.svg" x="0" y="14" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d2s1.dracula.svg" x="0" y="14" width="714" height="106"/>
+            <path class="route" d="M597 96 V157 m-5 -7 l5 7 5 -7"/>
+            <g class="pair key" text-anchor="start"><text x="25" y="142" class="lang-zh">按 K 选择成员</text><text x="25" y="142" class="lang-en">Select members by K</text></g>
+            <rect x="25" y="162" width="664" height="155" rx="10" class="record dashed"/>
+            <text x="46" y="195" class="value key" text-anchor="start">Preferred (K)</text>
+            <text x="665" y="195" class="value" text-anchor="end">N = 3</text>
+            <rect x="56" y="222" width="178" height="66" rx="8" class="sheet"/>
+            <text x="145" y="262" class="value result">N1</text>
+            <rect x="268" y="222" width="178" height="66" rx="8" class="sheet"/>
+            <text x="357" y="262" class="value result">N2</text>
+            <rect x="480" y="222" width="178" height="66" rx="8" class="sheet"/>
+            <text x="569" y="262" class="value result">N3</text>
+            <g class="pair focus-text"><text x="357" y="361" class="lang-zh">只选出首选集合，尚未向副本发送 RPC</text><text x="357" y="361" class="lang-en">Placement only: no replica RPCs yet.</text></g>
+            <path class="rule" d="M25 398 H689"/>
+            <text x="25" y="445" class="value" text-anchor="start">A9 · 1 KB / session</text>
+            <text x="25" y="478" class="key" text-anchor="start">6,400 QPS</text>
+            <g class="pair" text-anchor="end"><text x="689" y="457" class="lang-zh">单键访问，不是跨商品库存事务</text><text x="689" y="457" class="lang-en">One key, not a multi-item stock transaction.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">协调者由键 K 找到首选集合 {N1,N2,N3}，只管理这次单键操作的 RPC，不承接跨商品的库存事务。</span><span class="lang-en">For K, the coordinator selects {N1,N2,N3}. It owns the RPCs for this operation, not a multi-item stock transaction.</span></figcaption>
@@ -188,11 +256,18 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">三份写请求都从协调者发出</span><span class="lang-en">Fan out directly to three replicas</span></p>
         <div class="plot">
-          <svg viewBox="0 0 590 474" class="board" style="--drawing-width:590" role="img" aria-labelledby="d2s2t d2s2d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s2t d2s2d">
             <title id="d2s2t">三份写请求都从协调者发出 / Fan out directly to three replicas</title>
             <desc id="d2s2d">协调者独立向 N1、N2 和 N3 发出同一键的写入，没有副本间串行转送。 The coordinator sends PUT(K) independently to each preferred replica. Ring placement does not imply a relay.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d2s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d2s2.dracula.svg" width="100%" height="100%"/>
+            <text x="25" y="49" class="value key" text-anchor="start">Preferred (K) = {N1, N2, N3}</text>
+            <g class="pair note" text-anchor="end"><text x="689" y="48" class="lang-zh">单键写入</text><text x="689" y="48" class="lang-en">Single-key write</text></g>
+            <path class="rule" d="M25 84 H689"/>
+            <image class="paper" href="../assets/diagrams/ch37/d2s2.parchment.svg" x="0" y="105" width="714" height="250"/>
+            <image class="night" href="../assets/diagrams/ch37/d2s2.dracula.svg" x="0" y="105" width="714" height="250"/>
+            <g class="pair key"><text x="357" y="382" class="lang-zh">同一协调者独立发出三次 PUT，不在副本之间接力</text><text x="357" y="382" class="lang-en">Three direct PUTs from one coordinator; no replica relay.</text></g>
+            <path class="rule" d="M25 418 H689"/>
+            <text x="25" y="464" class="result" text-anchor="start">N = 3</text>
+            <g class="pair" text-anchor="end"><text x="689" y="461" class="lang-zh">发出三份写入，不等于要等待三份确认</text><text x="689" y="461" class="lang-en">Sending three writes does not require waiting for all three ACKs.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">N=3 时，协调者分别向三个副本发送写请求。环上的相邻位置用于决定副本成员，不表示数据要从一块磁盘接力传到下一块。</span><span class="lang-en">With N=3 the coordinator sends three independent writes. Ring order chooses members; it is not a disk relay.</span></figcaption>
@@ -200,11 +275,18 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">等到哪两个持久确认？</span><span class="lang-en">Which two durable ACKs satisfy W?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 1090 767" class="board" style="--drawing-width:1090" role="img" aria-labelledby="d2s3t d2s3d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s3t d2s3d">
             <title id="d2s3t">等到哪两个持久确认？ / Which two durable ACKs satisfy W?</title>
             <desc id="d2s3d">三个写请求已独立发出；图中只追踪门槛所需的 N1 和 N2 确认。协调者收到两份后即可回应客户端，不等 N3。 For the fan-out already issued, N1 and N2 give durable ACKs; only then does the coordinator reply. N3 is not on the wait path.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d2s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d2s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d2s3.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch37/d2s3.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <text x="533" y="119" class="value key">N3</text>
+            <g class="pair note"><text x="533" y="163" class="lang-zh">已发，不等</text><text x="533" y="163" class="lang-en">Sent, not awaited</text></g>
+            <rect x="108" y="191" width="146" height="173" rx="8" class="record"/>
+            <text x="181" y="228" class="value key">A9 · ACK</text>
+            <g class="pair"><text x="181" y="270" class="lang-zh">本例约定持久</text><text x="181" y="270" class="lang-en">Durable here</text></g>
+            <g class="pair note"><text x="181" y="326" class="lang-zh">不是 W 的定义</text><text x="181" y="326" class="lang-en">Not implied by W</text></g>
+            <text x="533" y="458" class="value focus-text">W = {N1, N2}</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">从上一帧的三条独立写入中，只追踪决定本次回复的两条：N1 和 N2 各给出持久 ACK，协调者才向客户端返回成功。N3 不在等待路径上；W 本身不定义是否落盘。</span><span class="lang-en">Of the three independent writes, only the N1 and N2 durable ACKs determine this reply. The coordinator can then return success without waiting for N3. Durability is an assumption, not a property of W alone.</span></figcaption>
@@ -212,38 +294,44 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">健康成员集合在 N2 相交</span><span class="lang-en">The healthy quorums overlap at N2</span></p>
         <div class="plot">
-          <svg viewBox="0 0 834 334" class="board storage-board" style="--drawing-width:834" role="img" aria-labelledby="d2s4t d2s4d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s4t d2s4d">
             <title id="d2s4t">健康成员集合在 N2 相交 / The healthy quorums overlap at N2</title>
             <desc id="d2s4d">逐列对照写确认集合 {N1,N2} 与读响应集合 {N2,N3}，只有 N2 同时属于两者。 Compare the write and read sets by replica: only N2 appears in both. Intersection does not resolve concurrent versions.</desc>
-            <text x="20" y="30" text-anchor="start" class="ink">成员 / Replica</text>
-            <path d="M20 49 H812" class="rule"/>
-            <text x="284" y="30" text-anchor="middle" class="ink">N1</text>
-            <text x="433" y="30" text-anchor="middle" class="ink">N2</text>
-            <text x="582" y="30" text-anchor="middle" class="ink">N3</text>
-            <text x="731" y="30" text-anchor="middle" class="ink">N4 · hint</text>
-            <text x="20" y="94" text-anchor="start" class="ink">确认写入</text>
-            <text x="20" y="120" text-anchor="start" class="ink">Write set · W=2</text>
-            <rect x="218" y="67" width="132" height="72" rx="8" class="authority"/>
-            <text x="284" y="110" text-anchor="middle" class="inverse">ACK</text>
-            <rect x="367" y="67" width="132" height="72" rx="8" class="authority"/>
-            <text x="433" y="110" text-anchor="middle" class="inverse">ACK</text>
-            <rect x="516" y="67" width="132" height="72" rx="8" class="empty"/>
-            <text x="582" y="110" text-anchor="middle" class="ink">—</text>
-            <rect x="665" y="67" width="132" height="72" rx="8" class="empty"/>
-            <text x="731" y="110" text-anchor="middle" class="ink">—</text>
-            <text x="20" y="181" text-anchor="start" class="ink">随后读取</text>
-            <text x="20" y="207" text-anchor="start" class="ink">Read set · R=2</text>
-            <rect x="218" y="154" width="132" height="72" rx="8" class="empty"/>
-            <text x="284" y="197" text-anchor="middle" class="ink">—</text>
-            <rect x="367" y="154" width="132" height="72" rx="8" class="authority"/>
-            <text x="433" y="197" text-anchor="middle" class="inverse">read</text>
-            <rect x="516" y="154" width="132" height="72" rx="8" class="authority"/>
-            <text x="582" y="197" text-anchor="middle" class="inverse">read</text>
-            <rect x="665" y="154" width="132" height="72" rx="8" class="empty"/>
-            <text x="731" y="197" text-anchor="middle" class="ink">—</text>
-            <path d="M20 245 H812" class="rule"/>
-            <text x="20" y="276" text-anchor="start" class="key">W ∩ R = {N2}  ·  只有 N2 两行都有响应。</text>
-            <text x="20" y="307" text-anchor="start" class="note">Only N2 answered both operations. Overlap does not order concurrent versions.</text>
+            <text x="25" y="45" class="result" text-anchor="start">N = 3 · R = W = 2</text>
+            <g class="pair key" text-anchor="end"><text x="689" y="46" class="lang-zh">首选集合固定，N4 未参与</text><text x="689" y="46" class="lang-en">Fixed preferred set; N4 unused</text></g>
+            <path class="rule" d="M25 75 H689"/>
+            <text x="25" y="112" class="value" text-anchor="start">K</text>
+            <g class="pair" text-anchor="start"><text x="25" y="168" class="lang-zh">持久写确认</text><text x="25" y="168" class="lang-en">Durable ACKs</text></g>
+            <text x="25" y="201" class="value" text-anchor="start">W = 2</text>
+            <g class="pair" text-anchor="start"><text x="25" y="257" class="lang-zh">随后读取</text><text x="25" y="257" class="lang-en">Later read</text></g>
+            <text x="25" y="292" class="value" text-anchor="start">R = 2</text>
+            <rect x="307" y="85" width="124" height="231" rx="10" class="selected"/>
+            <text x="244" y="112" class="key">N1</text>
+            <rect x="189" y="137" width="110" height="73" rx="8" class="record"/>
+            <rect x="189" y="229" width="110" height="73" rx="8" class="sheet dashed"/>
+            <text x="244" y="181" class="value key">ACK</text>
+            <text x="244" y="272" class="note">—</text>
+            <text x="369" y="112" class="key">N2</text>
+            <rect x="314" y="137" width="110" height="73" rx="8" class="record"/>
+            <rect x="314" y="229" width="110" height="73" rx="8" class="record"/>
+            <text x="369" y="181" class="value key">ACK</text>
+            <text x="369" y="272" class="value key">read</text>
+            <text x="494" y="112" class="key">N3</text>
+            <rect x="439" y="137" width="110" height="73" rx="8" class="sheet dashed"/>
+            <rect x="439" y="229" width="110" height="73" rx="8" class="record"/>
+            <text x="494" y="181" class="note">—</text>
+            <text x="494" y="272" class="value key">read</text>
+            <text x="619" y="112" class="note">N4 · hint</text>
+            <rect x="564" y="137" width="110" height="73" rx="8" class="sheet dashed"/>
+            <rect x="564" y="229" width="110" height="73" rx="8" class="sheet dashed"/>
+            <text x="619" y="181" class="note">—</text>
+            <text x="619" y="272" class="note">—</text>
+            <text x="25" y="354" class="value" text-anchor="start">W = {N1, N2}</text>
+            <text x="689" y="354" class="value" text-anchor="end">R = {N2, N3}</text>
+            <text x="357" y="354" class="result focus-text">W ∩ R = {N2}</text>
+            <path class="rule" d="M25 381 H689"/>
+            <g class="pair"><text x="357" y="416" class="lang-zh">只有 N2 同时响应，仍需排序或合并并发版本</text><text x="357" y="416" class="lang-en">Only N2 replied to both. Concurrent versions still need ordering or merging.</text></g>
+            <g class="pair note"><text x="357" y="472" class="lang-zh">相交不等于全局版本顺序或跨键事务</text><text x="357" y="472" class="lang-en">Overlap gives neither global version order nor cross-key atomicity.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">读取复用这些 RPC 路径。读集合 R={N2,N3} 与写集合 W={N1,N2} 在 N2 相交，但仅凭相交，还不能得到全局版本顺序或跨键提交保证。</span><span class="lang-en">Reads reuse these RPC paths. R={N2,N3} intersects W={N1,N2} at N2. Intersection alone supplies neither global version order nor a cross-key commit.</span></figcaption>
@@ -251,38 +339,43 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">候补让两组响应可以完全错开</span><span class="lang-en">Sloppy membership permits disjoint replies</span></p>
         <div class="plot">
-          <svg viewBox="0 0 834 334" class="board storage-board" style="--drawing-width:834" role="img" aria-labelledby="d2s5t d2s5d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s5t d2s5d">
             <title id="d2s5t">候补让两组响应可以完全错开 / Sloppy membership permits disjoint replies</title>
             <desc id="d2s5d">另一轮写的持久确认来自 N1、候补 N4。N2 对写方不可达，N3 投递延迟；在移交前读取已恢复的 N2 和 N3 可同时返回旧值。 In a separate failure scenario W={N1,N4}; N2 was unreachable and N3 delayed. Before delivery, recovered N2 and N3 can both serve old values.</desc>
-            <text x="20" y="30" text-anchor="start" class="ink">成员 / Replica</text>
-            <path d="M20 49 H812" class="rule"/>
-            <text x="284" y="30" text-anchor="middle" class="ink">N1</text>
-            <text x="433" y="30" text-anchor="middle" class="ink">N2</text>
-            <text x="582" y="30" text-anchor="middle" class="ink">N3</text>
-            <text x="731" y="30" text-anchor="middle" class="ink">N4 · hint</text>
-            <text x="20" y="94" text-anchor="start" class="ink">确认写入</text>
-            <text x="20" y="120" text-anchor="start" class="ink">Write set · W=2</text>
-            <rect x="218" y="67" width="132" height="72" rx="8" class="authority"/>
-            <text x="284" y="110" text-anchor="middle" class="inverse">ACK</text>
-            <rect x="367" y="67" width="132" height="72" rx="8" class="empty"/>
-            <text x="433" y="110" text-anchor="middle" class="ink">—</text>
-            <rect x="516" y="67" width="132" height="72" rx="8" class="empty"/>
-            <text x="582" y="110" text-anchor="middle" class="ink">—</text>
-            <rect x="665" y="67" width="132" height="72" rx="8" class="auxiliary"/>
-            <text x="731" y="110" text-anchor="middle" class="ink">ACK</text>
-            <text x="20" y="181" text-anchor="start" class="ink">随后读取</text>
-            <text x="20" y="207" text-anchor="start" class="ink">Read set · R=2</text>
-            <rect x="218" y="154" width="132" height="72" rx="8" class="empty"/>
-            <text x="284" y="197" text-anchor="middle" class="ink">—</text>
-            <rect x="367" y="154" width="132" height="72" rx="8" class="risk"/>
-            <text x="433" y="197" text-anchor="middle" class="ink">old</text>
-            <rect x="516" y="154" width="132" height="72" rx="8" class="risk"/>
-            <text x="582" y="197" text-anchor="middle" class="ink">old</text>
-            <rect x="665" y="154" width="132" height="72" rx="8" class="empty"/>
-            <text x="731" y="197" text-anchor="middle" class="ink">—</text>
-            <path d="M20 245 H812" class="rule"/>
-            <text x="20" y="276" text-anchor="start" class="key">W ∩ R = ∅  ·  N4 代收，N2 恢复但未收到写入。</text>
-            <text x="20" y="307" text-anchor="start" class="note">Before handoff or delayed delivery, both returning replicas can be stale.</text>
+            <text x="25" y="45" class="result" text-anchor="start">N = 3 · R = W = 2</text>
+            <g class="pair key" text-anchor="end"><text x="689" y="46" class="lang-zh">另一轮写入：N4 替 N2 代收</text><text x="689" y="46" class="lang-en">New write: N4 holds a hint for N2</text></g>
+            <path class="rule" d="M25 75 H689"/>
+            <text x="25" y="112" class="value" text-anchor="start">K</text>
+            <g class="pair" text-anchor="start"><text x="25" y="168" class="lang-zh">持久写确认</text><text x="25" y="168" class="lang-en">Durable ACKs</text></g>
+            <text x="25" y="201" class="value" text-anchor="start">W = 2</text>
+            <g class="pair" text-anchor="start"><text x="25" y="257" class="lang-zh">随后读取</text><text x="25" y="257" class="lang-en">Later read</text></g>
+            <text x="25" y="292" class="value" text-anchor="start">R = 2</text>
+            <text x="244" y="112" class="key">N1</text>
+            <rect x="189" y="137" width="110" height="73" rx="8" class="record"/>
+            <rect x="189" y="229" width="110" height="73" rx="8" class="sheet dashed"/>
+            <text x="244" y="181" class="value key">ACK</text>
+            <text x="244" y="272" class="note">—</text>
+            <text x="369" y="112" class="key">N2</text>
+            <rect x="314" y="137" width="110" height="73" rx="8" class="risk"/>
+            <rect x="314" y="229" width="110" height="73" rx="8" class="risk"/>
+            <g class="pair failure"><text x="369" y="179" class="lang-zh">不可达</text><text x="369" y="179" class="lang-en">Unreachable</text></g>
+            <g class="pair failure"><text x="369" y="270" class="lang-zh">可能为旧值</text><text x="369" y="270" class="lang-en">May be old</text></g>
+            <text x="494" y="112" class="key">N3</text>
+            <rect x="439" y="137" width="110" height="73" rx="8" class="risk"/>
+            <rect x="439" y="229" width="110" height="73" rx="8" class="risk"/>
+            <g class="pair failure"><text x="494" y="179" class="lang-zh">投递延迟</text><text x="494" y="179" class="lang-en">Delayed</text></g>
+            <g class="pair failure"><text x="494" y="270" class="lang-zh">可能为旧值</text><text x="494" y="270" class="lang-en">May be old</text></g>
+            <text x="619" y="112" class="note">N4 · hint</text>
+            <rect x="564" y="137" width="110" height="73" rx="8" class="pending"/>
+            <rect x="564" y="229" width="110" height="73" rx="8" class="sheet dashed"/>
+            <text x="619" y="181" class="value key">ACK</text>
+            <text x="619" y="272" class="note">—</text>
+            <text x="25" y="354" class="value" text-anchor="start">W = {N1, N4}</text>
+            <text x="689" y="354" class="value" text-anchor="end">R = {N2, N3}</text>
+            <text x="357" y="354" class="result failure">W ∩ R = ∅</text>
+            <path class="rule" d="M25 381 H689"/>
+            <g class="pair"><text x="357" y="416" class="lang-zh">N2 已恢复；N4 还未移交，N3 也未收到写入</text><text x="357" y="416" class="lang-en">N2 is back, before handoff or delivery to N3.</text></g>
+            <g class="pair failure"><text x="357" y="472" class="lang-zh">2 + 2 &gt; 3 不再约束扩大后的成员集合</text><text x="357" y="472" class="lang-en">2 + 2 &gt; 3 does not constrain a pool of four.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">故障帧换了一轮写入：写方无法访问 N2，向 N3 的投递又发生延迟，但 W={N1,N4} 已经返回成功。N2 恢复后，如果先读取 N2、N3，仍可能读到两份旧值。</span><span class="lang-en">Use a new failure scenario: N2 is unreachable to the writer, N3 delivery lags, and W={N1,N4} succeeds. A later read of N2 and N3 can return two old values after N2 recovers.</span></figcaption>
@@ -290,25 +383,59 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">候补把提示副本直接交还 N2</span><span class="lang-en">Handoff restores preferred placement</span></p>
         <div class="plot">
-          <svg viewBox="0 0 775 178" class="board" style="--drawing-width:775" role="img" aria-labelledby="d2s6t d2s6d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s6t d2s6d">
             <title id="d2s6t">候补把提示副本直接交还 N2 / Handoff restores preferred placement</title>
             <desc id="d2s6d">N2 恢复可达后，N4 异步把替 N2 保管的写交还。完成移交前 N2 的读仍可能陈旧，交还也不解决并发版本冲突。 After recovery N4 hands the hinted write directly to N2. Delivery restores placement but does not resolve competing versions.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d2s6.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d2s6.dracula.svg" width="100%" height="100%"/>
+            <g class="pair key" text-anchor="start"><text x="25" y="46" class="lang-zh">N2 恢复可达</text><text x="25" y="46" class="lang-en">N2 reachable again</text></g>
+            <g class="pair" text-anchor="end"><text x="689" y="46" class="lang-zh">候补保留了 K 的写入</text><text x="689" y="46" class="lang-en">N4 still holds the write for K.</text></g>
+            <rect x="25" y="90" width="184" height="58" rx="8" class="pending"/>
+            <text x="117" y="125" class="value">K · hint → N2</text>
+            <rect x="505" y="90" width="184" height="58" rx="8" class="risk"/>
+            <g class="pair failure"><text x="597" y="125" class="lang-zh">仍可能读到旧值</text><text x="597" y="125" class="lang-en">May still read old</text></g>
+            <image class="paper" href="../assets/diagrams/ch37/d2s6.parchment.svg" x="0" y="167" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d2s6.dracula.svg" x="0" y="167" width="714" height="106"/>
+            <path class="route" d="M597 249 V290 m-5 -7 l5 7 5 -7"/>
+            <rect x="505" y="294" width="184" height="62" rx="8" class="record"/>
+            <g class="pair key"><text x="597" y="331" class="lang-zh">收到代存写入</text><text x="597" y="331" class="lang-en">Write delivered</text></g>
+            <g class="pair note" text-anchor="start"><text x="25" y="330" class="lang-zh">移交之前，N3 的写入也可能还在路上</text><text x="25" y="330" class="lang-en">Before handoff, delivery to N3 may also be pending.</text></g>
+            <path class="rule" d="M25 382 H689"/>
+            <g class="pair focus-text"><text x="357" y="419" class="lang-zh">移交修复副本分布，不能裁决并发版本</text><text x="357" y="419" class="lang-en">Handoff repairs placement, not concurrent versions.</text></g>
+            <g class="pair"><text x="357" y="474" class="lang-zh">用最后写入者胜出（LWW）扣库存，可能覆盖并发更新</text><text x="357" y="474" class="lang-en">Last-writer-wins can lose a concurrent stock decrement.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">N2 恢复后，N4 直接把代收的写交还给它。移交或 N3 的延迟投递尚未完成时，读仍可能漏掉这次写。补齐副本不能解决并发版本冲突，也不能靠 LWW 安全扣库存。</span><span class="lang-en">After N2 recovers, N4 hands off its hinted write directly. A read can still miss that write before handoff or delayed delivery to N3. Repairing placement does not resolve concurrent versions or make LWW stock decrements safe.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>图2只讨论 Dynamo 风格的单键协议。</strong>健康时，N=3、R=W=2：已确认的写集合 W={N1,N2} 与后续读集合 R={N2,N3} 在 N2 相交，但仍需要版本排序或合并规则。反例换一轮写入：写方无法访问 N2，向 N3 的投递延迟，由候补 N4 代收，于是 W={N1,N4} 已返回成功。N2 恢复后，在提示副本移交和 N3 写入送达之前，R={N2,N3} 可能都返回旧值。这种允许候补代收的宽松法定人数（sloppy quorum）扩大了成员集合，2+2&gt;3 已经不能约束实际的读写集合。<a href="#ref-dynamo">[2]</a></p></div><div class="lang-en"><p><strong>Deck 2 is a Dynamo-style one-key protocol.</strong> With N=3 and R=W=2, healthy W={N1,N2} intersects later R={N2,N3}, but still needs version ordering/reconciliation. In a new write, N2 is unreachable, N3 delivery lags, and fallback N4 accepts W={N1,N4}. After N2 recovers but before handoff or N3 delivery, R={N2,N3} can return two old values. The inequality 2+2&gt;3 does not constrain the expanded membership.<a href="#ref-dynamo">[2]</a></p></div></div><div class="bilingual"><div class="lang-zh"><p>图中 ACK 表示“已持久化”，是额外的教学约定。Dynamo 论文 §6.1 还讨论了缓冲写，用耐久性换取延迟，因此不能从 W=2 推出两份数据已经落盘。<a href="#ref-dynamo">[2]</a> 提示副本（hint）用于恢复副本分布，不能证明强读。如果严格要求固定副本集合，拒绝用候补节点替换成员，就会减少能够完成写入的故障场景；即使集合相交，也不会自动获得线性一致性或跨键事务。</p></div><div class="lang-en"><p>Durable ACKs are an additional assumption in the diagram. Dynamo §6.1 also describes write buffering that trades durability for latency: W=2 alone does not prove two durable copies.<a href="#ref-dynamo">[2]</a> Hints repair placement; they do not prove strong reads. Refusing fallback membership reduces write availability, while intersection still does not create linearizability or a cross-key transaction.</p></div></div><div class="bilingual"><div class="lang-zh"><p>这类协议可用于能够合并的偏好数据，或已经定义增删合并规则的购物车。A9 的每份 1 KB 会话数据和 6,400 QPS，只说明访问方式符合单键形状；涉及撤销、一次性令牌或权限收紧时，不能随意读取旧值。最后写入者胜出（LWW）会覆盖并发增量，不能用来安全扣库存。事务型 KV 能否满足结账要求，应另外检查它的提交和读取契约，不能直接套用这张图。</p></div><div class="lang-en"><p>Candidates include mergeable preferences or carts with defined add/delete reconciliation. A9’s 1 KB sessions at 6,400 QPS match a key shape without proving revocation, one-time-token or authorization safety. LWW can lose increments and cannot safely decrement stock. A transactional KV needs its own commit/read contract rather than inheriting this diagram.</p></div></div></section>
-<section><h2><span class="lang-zh">宽表：按行键聚集短范围内的数据</span><span class="lang-en">Wide rows: cluster a short range by row key</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">宽表：按行键聚集短范围内的数据</span><span class="lang-en">Wide rows: cluster a short range by row key</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">查询单位是会话内最近 50 条</span><span class="lang-en">Ask for the latest 50 in a conversation</span></p>
         <div class="plot">
-          <svg viewBox="0 0 312 483" class="board" style="--drawing-width:312" role="img" aria-labelledby="d3s1t d3s1d">
+          <svg viewBox="0 0 714 430" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s1t d3s1d">
             <title id="d3s1t">查询单位是会话内最近 50 条 / Ask for the latest 50 in a conversation</title>
             <desc id="d3s1d">范围读取服务在会话 42 内按发送时间从新到旧，只选最近 50 条消息；更早的消息在范围外。这不是逐个消息 ID 点查。 The range reader selects only the latest 50 messages by send time within conversation 42. Earlier messages are out of range; this is not a series of point lookups by message ID.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d3s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d3s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d3s1.parchment.svg" x="0" y="5" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d3s1.dracula.svg" x="0" y="5" width="714" height="106"/>
+            <text x="25" y="142" class="value key" text-anchor="start">conversation_id = 42</text>
+            <text x="689" y="142" class="value" text-anchor="end">(sent_at, message_id) ↓</text>
+            <rect x="25" y="168" width="491" height="92" rx="8" class="selected"/>
+            <rect x="530" y="168" width="159" height="92" rx="8" class="slot dashed"/>
+            <text x="80" y="200" class="note">1</text>
+            <text x="178" y="200" class="note">2</text>
+            <text x="290" y="200" class="note">…</text>
+            <text x="367" y="200" class="note">49</text>
+            <text x="460" y="200" class="note">50</text>
+            <text x="80" y="238" class="value">m18</text>
+            <text x="178" y="238" class="value">m17</text>
+            <text x="290" y="238" class="value">…</text>
+            <text x="367" y="238" class="value">m04</text>
+            <text x="460" y="238" class="value">m03</text>
+            <text x="610" y="201" class="note">51 …</text>
+            <g class="pair note"><text x="610" y="235" class="lang-zh">不读</text><text x="610" y="235" class="lang-en">Skip</text></g>
+            <path class="route" d="M46 272 V285 H496 V272"/>
+            <g class="pair focus-text"><text x="271" y="321" class="lang-zh">从最新开始，只取前 50 个单元格</text><text x="271" y="321" class="lang-en">Read just the newest 50 cells.</text></g>
+            <g class="pair note"><text x="610" y="321" class="lang-zh">更早的消息</text><text x="610" y="321" class="lang-en">Older messages</text></g>
+            <path class="rule" d="M25 356 H689"/>
+            <g class="pair"><text x="357" y="397" class="lang-zh">一次有界范围查询，不必逐个消息 ID 点查</text><text x="357" y="397" class="lang-en">One bounded range, not 50 point lookups by message ID.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">先问清楚：最近 50 条消息应该按什么键放在一起？如果每条消息都按自己的 id 单独点查，一次短范围读取就会变成许多次调用。</span><span class="lang-en">First ask which key keeps the last 50 messages together. One point lookup per message id splits one range read into many calls.</span></figcaption>
@@ -316,11 +443,25 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">用行键定位连续的分片范围</span><span class="lang-en">Route a bounded row-key range</span></p>
         <div class="plot">
-          <svg viewBox="0 0 781 178" class="board" style="--drawing-width:781" role="img" aria-labelledby="d3s2t d3s2d">
+          <svg viewBox="0 0 714 430" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s2t d3s2d">
             <title id="d3s2t">用行键定位连续的分片范围 / Route a bounded row-key range</title>
             <desc id="d3s2d">范围服务用会话和日桶定位拥有该行键范围的 tablet；需要时再读取相邻桶，不做全表列扫描。 The reader routes a conversation/day key to the tablet that owns its row range. A short read can continue into a neighboring bucket.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d3s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d3s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d3s2.parchment.svg" x="0" y="5" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d3s2.dracula.svg" x="0" y="5" width="714" height="106"/>
+            <g class="pair key" text-anchor="start"><text x="25" y="143" class="lang-zh">按会话和日桶定位</text><text x="25" y="143" class="lang-en">Route by conversation and day</text></g>
+            <text x="689" y="143" class="value" text-anchor="end">row = conv#42#day</text>
+            <rect x="25" y="188" width="664" height="130" rx="10" class="record dashed"/>
+            <g class="pair" text-anchor="start"><text x="44" y="221" class="lang-zh">同一 Tablet 的连续行键范围（示例）</text><text x="44" y="221" class="lang-en">A contiguous tablet range (example)</text></g>
+            <rect x="42" y="250" width="134" height="49" rx="8" class="sheet"/>
+            <rect x="185" y="250" width="160" height="49" rx="8" class="sheet"/>
+            <rect x="354" y="250" width="160" height="49" rx="8" class="selected"/>
+            <rect x="523" y="250" width="148" height="49" rx="8" class="sheet"/>
+            <text x="109" y="281" class="value">… 41</text>
+            <text x="265" y="281" class="value">42 · day−1</text>
+            <text x="434" y="281" class="value focus-text">42 · day0</text>
+            <text x="597" y="281" class="value">43 …</text>
+            <path class="route dashed" d="M434 301 V347 H265 V301"/><path class="route" d="M265 301 m-5 7 l5 -7 5 7"/>
+            <g class="pair"><text x="357" y="390" class="lang-zh">不足 50 条才继续读相邻桶，不扫全表同一列</text><text x="357" y="390" class="lang-en">Continue into the prior bucket if needed; no table-wide column scan.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">Tablet 管理一段连续行键。把会话和时间桶放入行键，可以让短范围读取落在少数机器上；这种组织方式围绕行键，并不把全表的同一字段集中存放。</span><span class="lang-en">A tablet owns a row-key range. Conversation plus time bucket keeps a short scan local to a few machines; it does not organize one field across the entire table.</span></figcaption>
@@ -328,28 +469,30 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">同一时刻，两条消息仍有两个单元格</span><span class="lang-en">Two messages at one time need two cells</span></p>
         <div class="plot">
-          <svg viewBox="0 0 830 334" class="board storage-board" style="--drawing-width:830" role="img" aria-labelledby="d3s3t d3s3d">
+          <svg viewBox="0 0 714 430" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s3t d3s3d">
             <title id="d3s3t">同一时刻，两条消息仍有两个单元格 / Two messages at one time need two cells</title>
             <desc id="d3s3d">行键是会话与日桶；msg 列族内，时间相同的 m17 与 m18 由消息 ID 区分。编辑在同一限定符下产生新版本。 A row is keyed by conversation and day. In the msg family, equal send times with distinct message IDs address separate cells; edits are versions of the same cell.</desc>
-            <rect x="20" y="19" width="790" height="56" rx="8" class="authority"/>
-            <text x="415" y="54" text-anchor="middle" class="inverse">行键 / Row key: conv#42#day   ·   列族 / Family: msg</text>
-            <text x="32" y="114" text-anchor="start" class="ink">限定符 / Qualifier</text>
-            <text x="386" y="114" text-anchor="start" class="ink">单元格版本 / Cell versions</text>
-            <path d="M22 128 H807" class="rule"/>
-            <rect x="22" y="145" width="327" height="69" rx="8" class="sand"/>
-            <text x="185.5" y="186.5" text-anchor="middle" class="ink">10:15:07.012  ·  m17</text>
-            <rect x="376" y="145" width="202" height="69" rx="8" class="auxiliary"/>
-            <text x="477" y="173.5" text-anchor="middle" class="ink">v1 · 原文</text>
-            <text x="477" y="199.5" text-anchor="middle" class="ink">Original</text>
-            <rect x="594" y="145" width="210" height="69" rx="8" class="auxiliary"/>
-            <text x="699" y="173.5" text-anchor="middle" class="ink">v2 · 编辑</text>
-            <text x="699" y="199.5" text-anchor="middle" class="ink">Edited</text>
-            <rect x="22" y="228" width="327" height="62" rx="8" class="sand"/>
-            <text x="185.5" y="266" text-anchor="middle" class="ink">10:15:07.012  ·  m18</text>
-            <rect x="376" y="228" width="202" height="62" rx="8" class="auxiliary"/>
-            <text x="477" y="253" text-anchor="middle" class="ink">v1 · 原文</text>
-            <text x="477" y="279" text-anchor="middle" class="ink">Original</text>
-            <text x="23" y="319" text-anchor="start" class="note">m17 ≠ m18  ·  同毫秒仍是两个单元格 / Distinct IDs, distinct cells</text>
+            <rect x="25" y="25" width="664" height="65" rx="8" class="record"/>
+            <text x="44" y="64" class="value key" text-anchor="start">row = conv#42#day</text>
+            <text x="670" y="64" class="value key" text-anchor="end">family = msg</text>
+            <g class="pair note" text-anchor="start"><text x="25" y="131" class="lang-zh">限定符：发送时间 + 消息 ID</text><text x="25" y="131" class="lang-en">Qualifier: sent_at + message_id</text></g>
+            <g class="pair note"><text x="518" y="131" class="lang-zh">同一个单元格的版本</text><text x="518" y="131" class="lang-en">Versions of one cell</text></g>
+            <rect x="25" y="171" width="300" height="73" rx="8" class="sheet"/>
+            <rect x="25" y="260" width="300" height="73" rx="8" class="sheet"/>
+            <path class="rule" d="M212 171 V244 M212 260 V333"/>
+            <text x="118" y="214" class="value">10:15:07.012</text>
+            <text x="118" y="303" class="value">10:15:07.012</text>
+            <text x="268" y="214" class="value focus-text result">m17</text>
+            <text x="268" y="303" class="value focus-text result">m18</text>
+            <rect x="346" y="171" width="146" height="73" rx="8" class="record"/>
+            <rect x="542" y="171" width="147" height="73" rx="8" class="pending"/>
+            <path class="route" d="M493 207 H539 m-7 -5 l7 5 -7 5"/>
+            <rect x="346" y="260" width="146" height="73" rx="8" class="record"/>
+            <g class="pair key"><text x="419" y="213" class="lang-zh">v1 · 原文</text><text x="419" y="213" class="lang-en">v1 · Original</text></g>
+            <g class="pair"><text x="615" y="213" class="lang-zh">v2 · 编辑</text><text x="615" y="213" class="lang-en">v2 · Edited</text></g>
+            <g class="pair key"><text x="419" y="302" class="lang-zh">v1 · 原文</text><text x="419" y="302" class="lang-en">v1 · Original</text></g>
+            <path class="rule" d="M25 354 H689"/>
+            <g class="pair"><text x="357" y="393" class="lang-zh">同一毫秒，m17 ≠ m18：两个单元格，不是三个</text><text x="357" y="393" class="lang-en">Same millisecond, different IDs: two cells, not three.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">每条消息使用不同的限定符；用时间加 message_id 共同标识，避免同一毫秒的消息互相覆盖。同一单元格的不同版本则用来表示这条消息的编辑。</span><span class="lang-en">Each message has a distinct qualifier; time plus message_id prevents same-millisecond collisions. Cell versions represent edits to the same message.</span></figcaption>
@@ -357,11 +500,26 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">50 条消息的结果沿原路返回</span><span class="lang-en">Return the cells through their reader</span></p>
         <div class="plot">
-          <svg viewBox="0 0 820 615" class="board" style="--drawing-width:820" role="img" aria-labelledby="d3s4t d3s4d">
+          <svg viewBox="0 0 714 430" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s4t d3s4d">
             <title id="d3s4t">50 条消息的结果沿原路返回 / Return the cells through their reader</title>
             <desc id="d3s4d">读取服务向 tablet 请求行内的有界范围。tablet 在本地读取单元格后交回服务，再由服务返回客户端。 The tablet reads local cells and returns them via the reader. Fifty 400-byte bodies total 20,000 bytes before protocol overhead.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d3s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d3s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d3s4.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d3s4.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route dashed" d="M342 92 V148 H99 V92"/><path class="route" d="M99 92 m-5 7 l5 -7 5 7"/>
+            <path class="route dashed" d="M615 92 V148 H372 V92"/><path class="route" d="M372 92 m-5 7 l5 -7 5 7"/>
+            <text x="220" y="135" class="focus-text">≈ 20 KB</text>
+            <text x="494" y="135" class="key">50 × 400 B</text>
+            <rect x="25" y="193" width="664" height="121" rx="10" class="sheet"/>
+            <path class="rule" d="M234 193 V261 M446 193 V261"/>
+            <g class="pair note"><text x="130" y="230" class="lang-zh">会话 42 · 消息数</text><text x="130" y="230" class="lang-en">Conversation 42</text></g>
+            <g class="pair note"><text x="340" y="230" class="lang-zh">每条正文</text><text x="340" y="230" class="lang-en">Body per cell</text></g>
+            <g class="pair note"><text x="568" y="230" class="lang-zh">未含协议开销</text><text x="568" y="230" class="lang-en">Before overhead</text></g>
+            <text x="130" y="289" class="result">50</text>
+            <text x="234" y="289" class="result">×</text>
+            <text x="340" y="289" class="result">400 B</text>
+            <text x="446" y="289" class="result">=</text>
+            <text x="568" y="289" class="result focus-text">20,000 B</text>
+            <g class="pair"><text x="357" y="370" class="lang-zh">Tablet 本地读 msg；单行原子性不覆盖另一行的库存</text><text x="357" y="370" class="lang-en">Local msg cells only: single-row atomicity cannot cover stock in another row.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">50 条消息的正文为 50×400=20,000 字节，约 20 KB，结果经 Tablet 和 Range Reader 逐跳返回。这里的单行原子性，不能覆盖另一行中的库存修改。</span><span class="lang-en">50×400=20,000 bytes, about 20 KB, returned through Tablet and Range Reader. Single-row atomicity does not cover stock in another row.</span></figcaption>
@@ -369,41 +527,57 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">日桶限制行长，加盐改变写分布</span><span class="lang-en">Buckets bound growth; salts split the hot key</span></p>
         <div class="plot">
-          <svg viewBox="0 0 854 382" class="board storage-board" style="--drawing-width:854" role="img" aria-labelledby="d3s5t d3s5d">
+          <svg viewBox="0 0 714 430" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s5t d3s5d">
             <title id="d3s5t">日桶限制行长，加盐改变写分布 / Buckets bound growth; salts split the hot key</title>
             <desc id="d3s5d">日桶使历史写入留在旧行，但当前热会话仍只写今天的行。引入盐值后，写分到多行；读取最近 50 条时需要并行读取并按时间归并。 Day buckets cap historical growth, not the write rate on today’s bucket. Salts split current writes but require reading and merging multiple ranges.</desc>
-            <text x="20" y="35" text-anchor="start" class="key">仅按日分桶 / Day buckets</text>
-            <text x="477" y="35" text-anchor="start" class="key">今天的桶再加盐 / Salt today’s key</text>
-            <path d="M433 19 V347" class="rule"/>
-            <rect x="22" y="59" width="384" height="58" rx="8" class="auxiliary"/>
-            <text x="214" y="95" text-anchor="middle" class="ink">conv42 / day−1   ·   已封存 / Closed</text>
-            <rect x="22" y="130" width="384" height="74" rx="8" class="authority"/>
-            <text x="214" y="161" text-anchor="middle" class="inverse">conv42 / day0</text>
-            <text x="214" y="187" text-anchor="middle" class="inverse">所有当前写入 / All current writes</text>
-            <rect x="472" y="59" width="360" height="63" rx="8" class="authority"/>
-            <text x="652" y="97.5" text-anchor="middle" class="inverse">conv42 / day0 / salt 0</text>
-            <rect x="472" y="139" width="360" height="63" rx="8" class="authority"/>
-            <text x="652" y="177.5" text-anchor="middle" class="inverse">conv42 / day0 / salt 1</text>
-            <text x="25" y="257" text-anchor="start" class="ink">一段短范围</text>
-            <text x="25" y="283" text-anchor="start" class="ink">One bounded range</text>
-            <text x="475" y="257" text-anchor="start" class="ink">并行读取，再按时间归并</text>
-            <text x="475" y="283" text-anchor="start" class="ink">Read both; merge by time</text>
-            <path d="M20 318 H832" class="rule"/>
-            <text x="21" y="351" text-anchor="start" class="note">权衡 / Trade-off: write distribution vs. read fan-out</text>
+            <g class="pair key"><text x="183" y="43" class="lang-zh">仅按日分桶</text><text x="183" y="43" class="lang-en">Day buckets</text></g>
+            <g class="pair key"><text x="531" y="43" class="lang-zh">给今天的行键加盐</text><text x="531" y="43" class="lang-en">Salt today’s row key</text></g>
+            <path class="rule" d="M357 22 V353"/>
+            <rect x="25" y="83" width="312" height="73" rx="8" class="slot"/>
+            <text x="181" y="109" class="value">conv42 / day−1</text>
+            <g class="pair note"><text x="181" y="139" class="lang-zh">已封存</text><text x="181" y="139" class="lang-en">Closed</text></g>
+            <rect x="25" y="171" width="312" height="88" rx="8" class="risk"/>
+            <text x="181" y="204" class="value">conv42 / day0 · m17, m18</text>
+            <g class="pair failure"><text x="181" y="238" class="lang-zh">当前写入都在这里</text><text x="181" y="238" class="lang-en">All current writes</text></g>
+            <rect x="377" y="83" width="312" height="73" rx="8" class="record"/>
+            <rect x="377" y="171" width="312" height="88" rx="8" class="record"/>
+            <text x="533" y="110" class="value">conv42 / day0 / salt 0</text>
+            <text x="533" y="201" class="value">conv42 / day0 / salt 1</text>
+            <text x="533" y="140" class="key">…  m18</text>
+            <text x="533" y="237" class="key">…  m17</text>
+            <g class="pair"><text x="181" y="301" class="lang-zh">一段短读，写热点不变</text><text x="181" y="301" class="lang-en">One range; still one hot row</text></g>
+            <g class="pair focus-text"><text x="533" y="300" class="lang-zh">并行读两路，再取最近 50 条</text><text x="533" y="300" class="lang-en">Read both, merge, take 50</text></g>
+            <text x="533" y="344" class="value">(sent_at, message_id) ↓</text>
+            <path class="rule" d="M25 361 H689"/>
+            <g class="pair"><text x="357" y="397" class="lang-zh">日桶限制历史体积；加盐分散写入，代价是多路读取</text><text x="357" y="397" class="lang-en">Days bound history. Salting spreads writes but adds read fan-out.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">最后排除无限增长的热行。时间桶可以限制历史数据的增长，却不能分散当前同一个桶里的写入；如果给键加盐来分散写入，读取时就要并行查询并归并结果。</span><span class="lang-en">Reject an unbounded hot row. Time buckets bound historical growth but do not spread writes to the current bucket. Salting spreads writes at the cost of parallel read merge.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>图3通过行键把相关数据放在一起。</strong>Bigtable 2006 年论文把数据建模为 (row,column,timestamp)→bytes，由 tablet 管理连续行范围，并提供单行原子读写和读改写，不提供通用跨行事务。<a href="#ref-bigtable">[1]</a> 本例用 conversation_id 加日桶作为行键，msg 列族的限定符为 (sent_at,message_id)。50 条消息对应 50 个单元格，同一单元格的版本用于保存编辑。跨页、跨桶读取不会自动得到同一份快照，游标应固定查询边界，并记录最后一条消息的时间和 id。</p></div><div class="lang-en"><p><strong>Deck 3 localizes by row key.</strong> Bigtable’s 2006 paper models (row,column,timestamp)→bytes, assigns contiguous row ranges to tablets, and provides single-row atomic reads/writes/read-modify-writes without general cross-row transactions.<a href="#ref-bigtable">[1]</a> Here conversation_id plus a day bucket names the row; msg qualifiers use (sent_at,message_id). Fifty messages are fifty cells, while versions represent edits. Multiple pages/buckets need an explicit query boundary and time/id cursor rather than an assumed global snapshot.</p></div></div><div class="bilingual"><div class="lang-zh"><p>按 A8 计算，2,000×400 B=0.8 MB/s；最近 50 条消息的正文合计 20 KB。规模较小时，行存的复合索引 (conversation_id,sent_at,message_id) 也能支持“会话等值查询，再按时间范围读取或排序”。应先查看执行计划和工作集，再决定是否使用宽表。<a href="#ref-multi-index">[14]</a> 时间桶只限制历史体积，不能分散当前热桶的写入；加盐后，读取需要向多个分片发起请求，再按时间和 id 归并。如果把全局时间放在键前缀，最新写入还会集中到同一区间。</p></div><div class="lang-en"><p>A8 gives 2,000×400 B=0.8 MB/s; fifty bodies total 20 KB. At smaller scale, a relational composite index (conversation_id,sent_at,message_id) fits conversation equality followed by time range/order. Inspect the plan and working set before choosing wide rows.<a href="#ref-multi-index">[14]</a> Time buckets bound history rather than spreading current hot writes. Salting adds fan-out and time/id merge; a global-time prefix concentrates fresh writes.</p></div></div><div class="bilingual"><div class="lang-zh"><p>节点内部仍要合并内存和文件中的不同版本。数据到期后不再可见，与旧文件何时被物理回收，是两件事。宽表里的“列”是行内限定符，分析列存则把许多行中的同一字段放在一起。两者都可以扫描，但读取某个会话的一小段消息，与对全年金额求 SUM，代价并不相同。</p></div><div class="lang-en"><p>A node still reconciles memory/file versions; expiry visibility and physical file reclamation are separate. A wide-row column is a qualifier within a row, while an analytical stripe groups one field across rows. Both can scan, but a short conversation range and an annual amount SUM have different access costs.</p></div></div></section>
-<section><h2><span class="lang-zh">对象：字节直接上传，元数据核验后发布</span><span class="lang-en">Objects: direct bytes, conditional metadata publication</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">对象：字节直接上传，元数据核验后发布</span><span class="lang-en">Objects: direct bytes, conditional metadata publication</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">初始化只传控制信息</span><span class="lang-en">Initiate on the control path</span></p>
         <div class="plot">
-          <svg viewBox="0 0 797 254" class="board" style="--drawing-width:797" role="img" aria-labelledby="d4s1t d4s1d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s1t d4s1d">
             <title id="d4s1t">初始化只传控制信息 / Initiate on the control path</title>
             <desc id="d4s1d">实线突出控制路径：调用方把上传意图、大小和校验和提交给上传服务，不携带 GB 级对象体。虚线预告调用方直连对象存储的字节与回执路径。 The solid control path takes upload intent, size and checksum to Upload App, not the GB-scale object. Dashed lines preview the separate direct bytes and receipt path to object storage.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d4s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d4s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d4s1.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d4s1.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route dashed" d="M615 92 V151 H369 V92"/><path class="route" d="M369 92 m-5 7 l5 -7 5 7"/>
+            <g class="pair note"><text x="492" y="124" class="lang-zh">对象回执 ≠ 发布</text><text x="492" y="124" class="lang-en">Object receipt ≠ publication</text></g>
+            <g class="pair key" text-anchor="start"><text x="25" y="132" class="lang-zh">上传意图、大小、校验和</text><text x="25" y="132" class="lang-en">Intent, size and checksum</text></g>
+            <rect x="25" y="188" width="306" height="173" rx="10" class="selected"/>
+            <rect x="351" y="188" width="338" height="173" rx="10" class="sheet dashed"/>
+            <g class="pair focus-text"><text x="178" y="225" class="lang-zh">控制信息</text><text x="178" y="225" class="lang-en">Control path</text></g>
+            <g class="pair note"><text x="520" y="225" class="lang-zh">直传对象体</text><text x="520" y="225" class="lang-en">Direct bytes</text></g>
+            <text x="178" y="278" class="value">caller C7 · key K2</text>
+            <text x="178" y="322" class="value">size 1 GiB · hash hA</text>
+            <text x="520" y="278" class="value">PUT ns/A · 1 GiB</text>
+            <text x="520" y="322" class="value key">If-None-Match: *</text>
+            <g class="pair"><text x="357" y="407" class="lang-zh">上传服务不接收 GB 级字节，虚线是随后直传的路径</text><text x="357" y="407" class="lang-en">No GB payload through Upload App. Dashed paths are for the later PUT.</text></g>
+            <path class="rule" d="M25 444 H689"/>
+            <g class="pair note"><text x="357" y="492" class="lang-zh">小订单行仍需与库存同事务，不能用对象上传代替</text><text x="357" y="492" class="lang-en">Small order rows still need a transaction with stock.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">实线标出初始化：上传服务只收上传意图、大小和校验和，不接收 GB 级对象体。虚线先标出随后直连对象存储的路径。订单这类小行仍走事务路径。</span><span class="lang-en">The solid path carries only upload intent, size and checksum to Upload App, not the GB-scale object. Dashed paths preview direct object storage access. Small order rows still use transactions.</span></figcaption>
@@ -411,11 +585,20 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">先持久创建 PENDING，再签发会话</span><span class="lang-en">Persist PENDING before issuing a session</span></p>
         <div class="plot">
-          <svg viewBox="0 0 820 605" class="board" style="--drawing-width:820" role="img" aria-labelledby="d4s2t d4s2d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s2t d4s2d">
             <title id="d4s2t">先持久创建 PENDING，再签发会话 / Persist PENDING before issuing a session</title>
             <desc id="d4s2d">上传服务在元数据主库内绑定幂等键、blob_id、大小和校验和；主库确认后才返回仅创建该对象的上传权限。 Metadata binds caller/key to the pending object and expected content. A durable session precedes the signed create-only upload grant.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d4s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d4s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d4s2.parchment.svg" x="79" y="0" width="556" height="400"/>
+            <image class="night" href="../assets/diagrams/ch37/d4s2.dracula.svg" x="79" y="0" width="556" height="400"/>
+            <text x="266" y="213" class="value">C7 · K2</text>
+            <text x="266" y="250" class="value key">blob_id = A</text>
+            <g class="pair focus-text"><text x="448" y="329" class="lang-zh">仅创建 ns/A</text><text x="448" y="329" class="lang-en">Create ns/A only</text></g>
+            <text x="448" y="369" class="note">Signed URL</text>
+            <rect x="25" y="405" width="664" height="110" rx="10" class="pending"/>
+            <text x="44" y="439" class="value" text-anchor="start">PENDING · upload_id U7</text>
+            <text x="670" y="439" class="value" text-anchor="end">ns/A · 1 GiB · hA · expires_at</text>
+            <path class="rule" d="M44 458 H670"/>
+            <g class="pair key"><text x="357" y="489" class="lang-zh">会话已持久，但对象仍不可读</text><text x="357" y="489" class="lang-en">Session durable; not published for reading.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">服务先持久保存对象 id（blob_id）、大小和校验和，再返回上传会话。此时状态只是 PENDING，还不能把对象发布为可读。</span><span class="lang-en">Persist blob_id, size and checksum before returning an upload session. PENDING does not publish a readable object.</span></figcaption>
@@ -423,11 +606,25 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">对象字节直接从客户端到存储</span><span class="lang-en">Upload bytes without an app proxy</span></p>
         <div class="plot">
-          <svg viewBox="0 0 797 254" class="board" style="--drawing-width:797" role="img" aria-labelledby="d4s3t d4s3d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s3t d4s3d">
             <title id="d4s3t">对象字节直接从客户端到存储 / Upload bytes without an app proxy</title>
             <desc id="d4s3d">同一调用方凭已签发的权限向对象存储的指定键直传字节，带 If-None-Match: * 只允许创建，重试不覆盖。对象存储直接返回回执，回执不代表元数据已发布。上传超时则结果未知，需再核验。 The same client directly PUTs bytes to the granted object key, using If-None-Match: * to prevent retry overwrites. The store replies directly; an object receipt is not metadata publication. A client timeout is inconclusive until verification.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d4s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d4s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d4s3.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d4s3.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route active" d="M615 92 V151 H369 V92 m-5 7 l5 -7 5 7"/>
+            <g class="pair focus-text"><text x="492" y="124" class="lang-zh">对象回执 ≠ 发布</text><text x="492" y="124" class="lang-en">Object receipt ≠ publication</text></g>
+            <g class="pair note" text-anchor="start"><text x="25" y="132" class="lang-zh">上传意图、大小、校验和</text><text x="25" y="132" class="lang-en">Intent, size and checksum</text></g>
+            <rect x="25" y="188" width="306" height="173" rx="10" class="sheet dashed"/>
+            <rect x="351" y="188" width="338" height="173" rx="10" class="selected"/>
+            <g class="pair note"><text x="178" y="225" class="lang-zh">控制信息</text><text x="178" y="225" class="lang-en">Control path</text></g>
+            <g class="pair focus-text"><text x="520" y="225" class="lang-zh">直传对象体</text><text x="520" y="225" class="lang-en">Direct bytes</text></g>
+            <text x="178" y="278" class="value">caller C7 · key K2</text>
+            <text x="178" y="322" class="value">size 1 GiB · hash hA</text>
+            <text x="520" y="278" class="value">PUT ns/A · 1 GiB</text>
+            <text x="520" y="322" class="value key">If-None-Match: *</text>
+            <g class="pair"><text x="357" y="407" class="lang-zh">签名仅允许创建指定键，重试不能覆盖当前对象</text><text x="357" y="407" class="lang-en">The signed grant creates only ns/A; a retry cannot overwrite it.</text></g>
+            <path class="rule" d="M25 444 H689"/>
+            <g class="pair failure"><text x="357" y="492" class="lang-zh">超时表示结果未知，须查询并核验准确版本</text><text x="357" y="492" class="lang-en">Timeout means unknown. Verify the exact version before proceeding.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">实线标出直传：取得会话的同一调用方对签发的对象键使用条件 PUT，字节不经过上传服务。条件创建防止重试覆盖；回执不代表已发布，超时也不证明上传失败。</span><span class="lang-en">Solid paths show direct upload. The same client uses conditional PUT on the granted object key; bytes bypass Upload App. Create-only writes prevent retry overwrites. A receipt does not publish metadata, and a timeout does not prove failure.</span></figcaption>
@@ -435,11 +632,36 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">核验精确对象，不信任客户端声明</span><span class="lang-en">Verify the exact object before publication</span></p>
         <div class="plot">
-          <svg viewBox="0 0 820 529" class="board" style="--drawing-width:820" role="img" aria-labelledby="d4s4t d4s4d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s4t d4s4d">
             <title id="d4s4t">核验精确对象，不信任客户端声明 / Verify the exact object before publication</title>
             <desc id="d4s4d">收到 finalize 后，上传服务读取准确版本的对象信息，与会话绑定的大小及校验和核对。此时尚未发布。 Finalize makes the app verify the exact object version, size and checksum against the session; the client’s claim is not proof.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d4s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d4s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d4s4.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d4s4.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route dashed" d="M615 92 V151 H370 V92"/><path class="route" d="M370 92 m-5 7 l5 -7 5 7"/>
+            <text x="493" y="133" class="key">1 GiB · checksum hA</text>
+            <g class="pair note" text-anchor="start"><text x="25" y="130" class="lang-zh">可信核验器按完整键查询</text><text x="25" y="130" class="lang-en">Trusted verifier, full key</text></g>
+            <text x="25" y="200" class="value" text-anchor="start">HEAD ns/A · blob_id A · version v3</text>
+            <text x="689" y="200" class="value key" text-anchor="end">caller C7 · upload_id U7</text>
+            <rect x="25" y="223" width="664" height="171" rx="10" class="sheet"/>
+            <rect x="34" y="329" width="646" height="54" rx="6" class="risk"/>
+            <path class="rule" d="M25 268 H689"/>
+            <text x="103" y="253" class="note">object_key</text>
+            <text x="230" y="253" class="note">version</text>
+            <text x="344" y="253" class="note">size</text>
+            <text x="455" y="253" class="note">checksum</text>
+            <text x="595" y="253" class="note">proof</text>
+            <text x="103" y="303" class="value key">ns/A</text>
+            <text x="230" y="303" class="value key">v3</text>
+            <text x="344" y="303" class="value key">1 GiB</text>
+            <text x="455" y="303" class="value key">hA</text>
+            <g class="pair key"><text x="595" y="303" class="lang-zh">匹配</text><text x="595" y="303" class="lang-en">Match</text></g>
+            <text x="103" y="362" class="value failure">ns/B</text>
+            <text x="230" y="362" class="value">v3</text>
+            <text x="344" y="362" class="value">1 GiB</text>
+            <text x="455" y="362" class="value">hA</text>
+            <g class="pair failure"><text x="595" y="362" class="lang-zh">错对象</text><text x="595" y="362" class="lang-en">Wrong key</text></g>
+            <g class="pair failure"><text x="357" y="440" class="lang-zh">相同内容也不能用 B 的 HEAD 结果发布 A</text><text x="357" y="440" class="lang-en">Even identical bytes do not let proof for B publish A.</text></g>
+            <g class="pair note"><text x="357" y="498" class="lang-zh">客户端声明不算证据，核验也不是发布提交</text><text x="357" y="498" class="lang-en">Client claims are not proof; verification is not publication.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">客户端发起完成上传请求（finalize）后，服务先查询准确的对象版本，核对大小和校验和。客户端声称“传完了”，还不足以证明元数据可以提交。</span><span class="lang-en">Finalize checks the exact object version, size and checksum. The client saying “uploaded” is not publication proof.</span></figcaption>
@@ -447,31 +669,34 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">两个 CAS 争用同一个 PENDING</span><span class="lang-en">Two CAS operations compete for PENDING</span></p>
         <div class="plot">
-          <svg viewBox="0 0 870 343" class="board storage-board" style="--drawing-width:870" role="img" aria-labelledby="d4s5t d4s5d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s5t d4s5d">
             <title id="d4s5t">两个 CAS 争用同一个 PENDING / Two CAS operations compete for PENDING</title>
             <desc id="d4s5d">核验通过的发布者和超期清扫者都必须以 PENDING 为前提。只有转到 COMMITTED 才能返回 201；只有抢到 ABORTED 的清理路径才可删除对象体。 Publication and expiry compete for the same PENDING row. Only COMMITTED permits 201; only the cleanup winner that claims ABORTED may delete the body.</desc>
-            <text x="20" y="32" text-anchor="start" class="key">元数据状态 / Metadata state</text>
-            <rect x="20" y="117" width="188" height="86" rx="8" class="auxiliary"/>
-            <text x="114" y="154" text-anchor="middle" class="ink">PENDING</text>
-            <text x="114" y="180" text-anchor="middle" class="ink">未发布 / Hidden</text>
-            <path d="M208 160 H238 V89 H282 M238 160 V236 H282" class="route"/>
-            <path d="M282 89 L301 89" class="route"/><path d="M310 89 L301 84 L301 94 Z" class="route-tip"/>
-            <path d="M282 236 L301 236" class="route"/><path d="M310 236 L301 231 L301 241 Z" class="route-tip"/>
-            <rect x="310" y="52" width="228" height="74" rx="8" class="sand"/>
-            <text x="424" y="83" text-anchor="middle" class="ink">核验对象后 CAS</text>
-            <text x="424" y="109" text-anchor="middle" class="ink">Verify, then CAS</text>
-            <rect x="310" y="199" width="228" height="74" rx="8" class="risk"/>
-            <text x="424" y="230" text-anchor="middle" class="ink">仅过期时 CAS</text>
-            <text x="424" y="256" text-anchor="middle" class="ink">Expiry claim</text>
-            <path d="M538 89 L575 89" class="route"/><path d="M584 89 L575 84 L575 94 Z" class="route-tip"/>
-            <path d="M538 236 L575 236" class="route"/><path d="M584 236 L575 231 L575 241 Z" class="route-tip"/>
-            <rect x="584" y="44" width="264" height="88" rx="8" class="authority"/>
-            <text x="716" y="82" text-anchor="middle" class="inverse">COMMITTED</text>
-            <text x="716" y="108" text-anchor="middle" class="inverse">可返回 / Return 201</text>
-            <rect x="584" y="192" width="264" height="88" rx="8" class="risk"/>
-            <text x="716" y="230" text-anchor="middle" class="ink">ABORTED</text>
-            <text x="716" y="256" text-anchor="middle" class="ink">可清理 / May delete</text>
-            <text x="20" y="318" text-anchor="start" class="note">两个 CAS 都要求当前状态为 PENDING；只有一个能赢。 / Only one CAS can win.</text>
+            <text x="25" y="45" class="value key" text-anchor="start">Metadata · U7 · ns/A · v3</text>
+            <g class="pair" text-anchor="end"><text x="689" y="46" class="lang-zh">两个条件更新，最多一个赢家</text><text x="689" y="46" class="lang-en">Two conditional updates, at most one winner</text></g>
+            <rect x="25" y="190" width="145" height="96" rx="8" class="pending"/>
+            <text x="98" y="226" class="value">PENDING</text>
+            <g class="pair note"><text x="98" y="263" class="lang-zh">不可读</text><text x="98" y="263" class="lang-en">Hidden</text></g>
+            <path class="route" d="M171 238 H199 V145 H229 m-7 -5 l7 5 -7 5"/>
+            <path class="route fault dashed" d="M199 238 V331 H229"/><path class="route fault" d="M229 331 m-7 -5 l7 5 -7 5"/>
+            <rect x="233" y="91" width="209" height="108" rx="8" class="sheet"/>
+            <g class="pair"><text x="337" y="124" class="lang-zh">核验通过后 CAS</text><text x="337" y="124" class="lang-en">Verified proof + CAS</text></g>
+            <text x="337" y="174" class="key">now &lt; expires_at</text>
+            <rect x="233" y="277" width="209" height="108" rx="8" class="sheet"/>
+            <g class="pair"><text x="337" y="311" class="lang-zh">清扫 CAS</text><text x="337" y="311" class="lang-en">Cleanup CAS</text></g>
+            <text x="337" y="361" class="key">now ≥ expires_at</text>
+            <path class="route" d="M443 145 H486 m-7 -5 l7 5 -7 5"/>
+            <path class="route fault dashed" d="M443 331 H486"/><path class="route fault" d="M486 331 m-7 -5 l7 5 -7 5"/>
+            <rect x="490" y="91" width="199" height="108" rx="8" class="selected"/>
+            <text x="590" y="128" class="value focus-text">COMMITTED</text>
+            <g class="pair"><text x="590" y="171" class="lang-zh">201 · 可签发读取权</text><text x="590" y="171" class="lang-en">201 · May grant read</text></g>
+            <rect x="490" y="277" width="199" height="108" rx="8" class="risk"/>
+            <text x="590" y="315" class="value failure">ABORTED</text>
+            <g class="pair"><text x="590" y="357" class="lang-zh">仅赢家可清理</text><text x="590" y="357" class="lang-en">Winner may delete</text></g>
+            <text x="463" y="243" class="value key">1 row + COMMIT</text>
+            <g class="pair"><text x="357" y="431" class="lang-zh">必须从 PENDING 改成终态并确认提交；零行不授予删除权</text><text x="357" y="431" class="lang-en">Only a committed transition from PENDING grants rights; zero rows grant none.</text></g>
+            <path class="rule" d="M25 463 H689"/>
+            <g class="pair note"><text x="357" y="503" class="lang-zh">已发布不可删；清扫须等授权到期、排空在途写，再按版本复查</text><text x="357" y="503" class="lang-en">Protect published data. After grant expiry and drain, recheck exact orphan versions.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">核验通过后，服务用条件更新（CAS）提交元数据，此时才可以返回 201。清扫程序也必须先通过 CAS 把状态改成 ABORTED，才获得删除权；如果发布先成功，就不能删除已发布的对象体。</span><span class="lang-en">After verification, CAS commits Metadata and permits 201. Cleanup must CAS-claim ABORTED first; if publication wins, cleanup cannot delete the published body.</span></figcaption>
@@ -491,15 +716,34 @@ WHERE caller = :caller AND upload_id = :id AND state = 'PENDING'
   AND expires_at &lt;= unixepoch()
 RETURNING upload_id, state, object_version;
 </code></pre><div class="bilingual"><div class="lang-zh"><p>在 SQLite 3.38+ 中，<code>unixepoch()</code> 由 SQL 语句在取得写事务后采样，不复用加锁前的时间。调用方要先取完 RETURNING 返回的行，再确认 COMMIT 成功；返回 0 行不代表获得操作权。<a href="#ref-sqlite">[12]</a> 重试发布时，只有会话、完整对象键，以及准确的版本、大小、校验和都与已提交记录一致，才返回原来的 COMMITTED 结果；重试清扫则不会再次获得删除权。</p></div><div class="lang-en"><p>SQLite 3.38+ samples <code>unixepoch()</code> in the statement after acquiring the writer transaction rather than reusing pre-lock time. Consume RETURNING rows and confirm COMMIT before acting; zero rows grant no ownership.<a href="#ref-sqlite">[12]</a> Publication retries reuse COMMITTED only when session, full object key and exact version/size/checksum match. Cleanup retries grant no new deletion ownership.</p></div></div><div class="bilingual"><div class="lang-zh"><p>如果清扫先把 PENDING 改成 ABORTED，迟到的 finalize 就会失败；如果发布先成功，清扫就不能删除 COMMITTED 对象。已经签发的上传请求仍可能在过期后才落盘，因此，上传权限失效且在途请求经过有界排空后，清扫程序还需按准确版本复查迟到的孤儿对象。只有元数据为 COMMITTED，服务才签发读取权限。对象体和元数据仍然分两次提交；订单行即使很小，只要频繁修改且必须与库存一起提交，就不能据此认为它适合对象存储。</p></div><div class="lang-en"><p>If cleanup wins PENDING→ABORTED, late finalize fails; if publication wins, cleanup cannot delete COMMITTED. Previously issued uploads may finish after expiry, requiring exact-version orphan rechecks after authority expiry and a bounded in-flight drain. Issue read authority only for COMMITTED metadata. Body and metadata still have two commits; small mutable order rows needing stock atomicity do not fit this path merely because bandwidth is low.</p></div></div></section>
-<section><h2><span class="lang-zh">倒排：先保存权威源，再派生搜索索引</span><span class="lang-en">Inverted index: retain the source before deriving search</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">倒排：先保存权威源，再派生搜索索引</span><span class="lang-en">Inverted index: retain the source before deriving search</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">源数据与待投递事件同成败</span><span class="lang-en">Save the document and its delivery obligation</span></p>
         <div class="plot">
-          <svg viewBox="0 0 820 595" class="board" style="--drawing-width:820" role="img" aria-labelledby="d5s1t d5s1d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s1t d5s1d">
             <title id="d5s1t">源数据与待投递事件同成败 / Save the document and its delivery obligation</title>
             <desc id="d5s1d">写服务把正文、版本和 outbox 置于一个源库事务；持久确认经写服务返回客户端，尚不承诺可搜索。 Writer commits document, version and outbox together. A durable acknowledgement returns through Writer and promises saved, not searchable.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d5s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d5s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d5s1.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d5s1.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route" d="M615 92 V167 m-5 -7 l5 7 5 -7"/>
+            <g class="pair key" text-anchor="start"><text x="25" y="136" class="lang-zh">源库：一个事务</text><text x="25" y="136" class="lang-en">Source store · one transaction</text></g>
+            <rect x="25" y="171" width="664" height="134" rx="10" class="record dashed"/>
+            <path class="rule" d="M43 238 H671"/>
+            <text x="44" y="210" class="value" text-anchor="start">Document</text>
+            <text x="247" y="210" class="value key">D7 · v8</text>
+            <text x="671" y="210" class="value" text-anchor="end">owner C7 · “blue sky”</text>
+            <text x="44" y="278" class="value" text-anchor="start">Outbox</text>
+            <text x="247" y="278" class="value key">D7 · v8</text>
+            <text x="671" y="278" class="value" text-anchor="end">snapshot · pending</text>
+            <path class="route dashed" d="M615 306 V341 H357 V372"/><path class="route" d="M357 372 m-5 -7 l5 7 5 -7"/>
+            <text x="486" y="332" class="key">COMMIT</text>
+            <text x="357" y="401" class="key">Writer</text>
+            <text x="99" y="401" class="key">Client</text>
+            <path class="route dashed" d="M319 395 H135"/><path class="route" d="M135 395 m7 -5 l-7 5 7 5"/>
+            <text x="227" y="382" class="focus-text">Saved D7</text>
+            <path class="rule" d="M25 431 H689"/>
+            <g class="pair"><text x="357" y="466" class="lang-zh">文档与事件同成败；提交后才能返回文档 ID</text><text x="357" y="466" class="lang-en">Document and event commit together, before the saved ID returns.</text></g>
+            <g class="pair focus-text"><text x="357" y="515" class="lang-zh">已保存 ≠ 已可搜索</text><text x="357" y="515" class="lang-en">Saved ≠ searchable</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">起点是把正文和 outbox 放在同一个事务中提交。保存成功只承诺源数据已持久，还不承诺立刻能搜到。</span><span class="lang-en">The first stroke commits document and outbox together. Saved proves source durability; it does not yet promise searchable content.</span></figcaption>
@@ -507,11 +751,34 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">转发器读取已提交的 Outbox</span><span class="lang-en">Recover delivery from the committed outbox</span></p>
         <div class="plot">
-          <svg viewBox="0 0 1028 178" class="board" style="--drawing-width:1028" role="img" aria-labelledby="d5s2t d5s2d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s2t d5s2d">
             <title id="d5s2t">转发器读取已提交的 Outbox / Recover delivery from the committed outbox</title>
             <desc id="d5s2d">Writer 只提交源库。独立转发器从同一源库读取未交付的已提交事件，发送中断后仍可恢复。 Writer commits to the source. A separate relay polls committed outbox rows there, so a writer crash does not erase the pending work.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d5s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d5s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d5s2.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d5s2.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route dashed" d="M342 92 V151 H99 V92"/><path class="route" d="M99 92 m-5 7 l5 -7 5 7"/>
+            <path class="route dashed" d="M372 92 V151 H615 V92"/><path class="route" d="M615 92 m-5 7 l5 -7 5 7"/>
+            <text x="220" y="135" class="key">COMMIT</text>
+            <text x="493" y="135" class="focus-text">Event (D7, v8)</text>
+            <text x="25" y="205" class="value key" text-anchor="start">Source store · Outbox</text>
+            <g class="pair" text-anchor="end"><text x="689" y="200" class="lang-zh">转发器主动拉取</text><text x="689" y="200" class="lang-en">Relay polls the source.</text></g>
+            <rect x="25" y="235" width="664" height="110" rx="8" class="sheet"/>
+            <rect x="493" y="235" width="196" height="110" rx="8" class="selected"/>
+            <path class="rule" d="M25 287 H689 M175 235 V345 M327 235 V345"/>
+            <text x="100" y="268" class="note">doc_id</text>
+            <text x="251" y="268" class="note">source_version</text>
+            <text x="410" y="268" class="note">kind</text>
+            <text x="591" y="268" class="note">delivery</text>
+            <text x="100" y="324" class="value">D7</text>
+            <text x="251" y="324" class="value">8</text>
+            <text x="410" y="324" class="value">snapshot</text>
+            <text x="591" y="324" class="value focus-text">pending</text>
+            <path class="rule" d="M25 391 H689"/>
+            <path class="route fault" d="M169 381 l20 20 M169 401 l20 -20"/>
+            <text x="179" y="439" class="failure">Writer</text>
+            <g class="pair"><text x="179" y="485" class="lang-zh">提交后、投递前退出</text><text x="179" y="485" class="lang-en">Exits after commit</text></g>
+            <text x="530" y="439" class="key">Outbox relay</text>
+            <g class="pair"><text x="530" y="485" class="lang-zh">暂停后仍能恢复这条待办</text><text x="530" y="485" class="lang-en">Pending work survives a pause.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">加入可从持久状态恢复的转发程序（Relay），补上“源已提交、进程却在发事件前退出”的缺口。即使队列或消费者暂停，outbox 仍保留待发送的任务。</span><span class="lang-en">Add a durable relay to close the post-commit crash gap. When delivery or consumption pauses, the outbox retains the work.</span></figcaption>
@@ -519,11 +786,22 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">确认索引写入，再推进进度</span><span class="lang-en">Advance delivery only after the index ACK</span></p>
         <div class="plot">
-          <svg viewBox="0 0 820 625" class="board" style="--drawing-width:820" role="img" aria-labelledby="d5s3t d5s3d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s3t d5s3d">
             <title id="d5s3t">确认索引写入，再推进进度 / Advance delivery only after the index ACK</title>
             <desc id="d5s3d">Relay 至少一次投递固定版本或删除标记；Indexer 按源版本应用，得到索引确认后才确认本次交付。 At-least-once events include a source version or tombstone. Indexer applies by document/version and acknowledges delivery only after the index confirms.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d5s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d5s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d5s3.parchment.svg" x="79" y="0" width="556" height="400"/>
+            <image class="night" href="../assets/diagrams/ch37/d5s3.dracula.svg" x="79" y="0" width="556" height="400"/>
+            <g class="pair key"><text x="450" y="119" class="lang-zh">至少一次</text><text x="450" y="119" class="lang-en">At least once</text></g>
+            <g class="pair note"><text x="450" y="160" class="lang-zh">快照或墓碑</text><text x="450" y="160" class="lang-en">Snapshot or delete</text></g>
+            <text x="266" y="207" class="value">doc_id: D7</text>
+            <text x="266" y="247" class="value key">version: 8</text>
+            <g class="pair failure"><text x="266" y="294" class="lang-zh">确认前崩溃</text><text x="266" y="294" class="lang-en">Crash before ACK</text></g>
+            <g class="pair focus-text"><text x="450" y="340" class="lang-zh">可重发同一版本</text><text x="450" y="340" class="lang-en">Replay v8 safely</text></g>
+            <path class="rule" d="M25 398 H689"/>
+            <g class="pair"><text x="357" y="433" class="lang-zh">按文档和版本去重，旧更新不能覆盖新值或删除墓碑</text><text x="357" y="433" class="lang-en">Deduplicate by ID and version. Never overwrite newer values or tombstones.</text></g>
+            <text x="25" y="503" class="value" text-anchor="start">A10 · 80 × 20 B = 1.6 KB</text>
+            <g class="pair note" text-anchor="end"><text x="689" y="500" class="lang-zh">A4 · 5 秒是新鲜度目标</text><text x="689" y="500" class="lang-en">A4 · 5 s freshness target</text></g>
+            <text x="450" y="379" class="key">ACK → advance</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">索引消费者处理版本和删除记录，确认索引写入后才推进交付进度。每篇文档 80 个倒排条目、每个 20 B，合计 1.6 KB；五秒新鲜度来自假设 A4。</span><span class="lang-en">Indexer handles versions and deletion records and acknowledges applied index writes. 80 postings×20 B=1.6 KB; five-second freshness is assumption A4.</span></figcaption>
@@ -531,11 +809,19 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">倒排索引返回的是候选</span><span class="lang-en">An index hit is only a candidate</span></p>
         <div class="plot">
-          <svg viewBox="0 0 636 1156" class="board" style="--drawing-width:636" role="img" aria-labelledby="d5s4t d5s4d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s4t d5s4d">
             <title id="d5s4t">倒排索引返回的是候选 / An index hit is only a candidate</title>
             <desc id="d5s4d">实线路径：搜索服务用查询词访问派生倒排索引，得到未经核验的候选文档 ID 和源版本，不是正文或已授权结果。虚线预告下一帧的权威源复核。 The solid path submits query terms via Search App and produces unchecked candidate document IDs and source versions from the derived index, not bodies or authorized hits. Dashed paths preview source validation in the next frame.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d5s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d5s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d5s4.parchment.svg" x="0" y="0" width="714" height="338"/>
+            <image class="night" href="../assets/diagrams/ch37/d5s4.dracula.svg" x="0" y="0" width="714" height="338"/>
+            <path class="route dashed" d="M357 314 V343"/><path class="route" d="M357 343 m-5 -7 l5 7 5 -7"/>
+            <g class="pair note"><text x="357" y="372" class="lang-zh">任一不符就丢弃</text><text x="357" y="372" class="lang-en">Any failed check: drop</text></g>
+            <text x="25" y="371" class="value key" text-anchor="start">terms: “blue”</text>
+            <text x="689" y="371" class="note" text-anchor="end">Source: body + outbox</text>
+            <path class="rule" d="M25 405 H689"/>
+            <g class="pair note"><text x="357" y="432" class="lang-zh">核对当前 ACL、未删除、同版本、原词匹配当前正文</text><text x="357" y="432" class="lang-en">Check ACL, live state, same version and original terms against current body.</text></g>
+            <text x="25" y="481" class="value focus-text" text-anchor="start">(D7, v8)   (D9, v4)</text><g class="pair" text-anchor="end"><text x="689" y="474" class="lang-zh">候选不是正文或授权结果</text><text x="689" y="474" class="lang-en">IDs only, not bodies or permission.</text></g>
+            <g class="pair note"><text x="357" y="519" class="lang-zh">D9 已在源库删除，索引仍可能返回旧的 v4</text><text x="357" y="519" class="lang-en">D9 may still be a candidate after its source deletion.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">沿实线读到候选 ID 和源版本就停；虚线留给下一帧。源库已删除、索引却尚未处理删除的文档，仍可能出现在候选中。</span><span class="lang-en">Follow the solid path to candidate IDs and source versions; the dashed path is for the next frame. A document deleted in Source store may remain a candidate until the index applies the deletion.</span></figcaption>
@@ -543,11 +829,19 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">回到权威源校验候选</span><span class="lang-en">Validate candidates against the source</span></p>
         <div class="plot">
-          <svg viewBox="0 0 636 1156" class="board" style="--drawing-width:636" role="img" aria-labelledby="d5s5t d5s5d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s5t d5s5d">
             <title id="d5s5t">回到权威源校验候选 / Validate candidates against the source</title>
             <desc id="d5s5d">搜索服务保留调用方的原查询词及索引给出的候选 ID 和版本，主动按候选 ID 从权威源库读取当前正文、ACL、版本和删除状态。复核门以同一原查询词匹配当前正文；仅当当前 ACL 允许、未删除、版本一致且词匹配时才返回，否则丢弃。未入索引的文档无法找回。 Search App retains the original query terms and the index's candidate IDs and versions, then reads the current body, ACL, version and deletion state from the authoritative store by candidate ID. The gate matches the original terms against the current body, returning a hit only if the current ACL allows it, the document is live, the version matches and the terms match. It drops other candidates and cannot recover unindexed documents.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d5s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d5s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d5s5.parchment.svg" x="0" y="0" width="714" height="338"/>
+            <image class="night" href="../assets/diagrams/ch37/d5s5.dracula.svg" x="0" y="0" width="714" height="338"/>
+            <path class="route fault dashed" d="M357 314 V343"/><path class="route fault" d="M357 343 m-5 -7 l5 7 5 -7"/>
+            <g class="pair failure"><text x="357" y="372" class="lang-zh">任一不符就丢弃</text><text x="357" y="372" class="lang-en">Any failed check: drop</text></g>
+            <text x="25" y="371" class="value key" text-anchor="start">terms: “blue”</text>
+            <text x="689" y="371" class="note" text-anchor="end">Source: body + outbox</text>
+            <path class="rule" d="M25 405 H689"/>
+            <g class="pair key"><text x="357" y="436" class="lang-zh">核对当前 ACL、未删除、同版本、原词匹配当前正文</text><text x="357" y="436" class="lang-en">Check ACL, live state, same version and original terms against current body.</text></g>
+            <text x="25" y="481" class="key" text-anchor="start">D7 v8 · “blue sky” · allowed → hit</text><text x="689" y="481" class="failure" text-anchor="end">D9 v4 → deleted v5 → drop</text>
+            <g class="pair note"><text x="357" y="515" class="lang-zh">未入索引的 D8 不在候选中，回源也找不到</text><text x="357" y="515" class="lang-en">Unindexed D8 is missing from the candidate set; rechecks cannot add it.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">搜索服务主动按候选 ID 回源；源库把当前正文、ACL、版本和删除状态送回复核处。复核时沿用原查询词匹配当前正文，并核对权限、删除和版本。只返回通过项，找不回未入索引的文档。</span><span class="lang-en">Search App fetches each candidate by ID. Source store returns the current body, ACL, version and deletion state to the gate. The app matches the same original query terms against the current body and checks access, deletion and version. Only verified hits are returned; unindexed documents cannot be recovered.</span></figcaption>
@@ -567,41 +861,60 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">索引失败，搜索明确返回错误</span><span class="lang-en">Surface an index failure through Search App</span></p>
         <div class="plot">
-          <svg viewBox="0 0 820 605" class="board" style="--drawing-width:820" role="img" aria-labelledby="d5s6t d5s6d">
+          <svg viewBox="0 0 714 540" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s6t d5s6d">
             <title id="d5s6t">索引失败，搜索明确返回错误 / Surface an index failure through Search App</title>
             <desc id="d5s6d">本帧画索引明确报告不可用的情况：错误经搜索服务返回，不能伪装成空结果。索引可从权威源重建。 An explicit index-unavailable reply propagates through Search App as a bounded failure, not as zero hits. The derived index can be rebuilt from the authoritative source.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d5s6.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d5s6.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d5s6.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d5s6.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path class="route fault dashed" d="M342 92 V153 H99 V92"/><path class="route fault" d="M99 92 m-5 7 l5 -7 5 7"/>
+            <path class="route fault dashed" d="M615 92 V153 H372 V92"/><path class="route fault" d="M372 92 m-5 7 l5 -7 5 7"/>
+            <g class="pair failure"><text x="220" y="126" class="lang-zh">搜索失败</text><text x="220" y="126" class="lang-en">Search failed</text></g>
+            <g class="pair failure"><text x="493" y="126" class="lang-zh">索引不可用</text><text x="493" y="126" class="lang-en">Unavailable</text></g>
+            <rect x="25" y="199" width="664" height="144" rx="10" class="risk"/>
+            <text x="357" y="242" class="result failure">Unavailable ≠ 0 hits</text>
+            <g class="pair"><text x="357" y="284" class="lang-zh">无法取得候选，不能声称没有匹配项</text><text x="357" y="284" class="lang-en">No candidates available is not proof of zero matches.</text></g>
+            <g class="pair"><text x="357" y="324" class="lang-zh">限定时间内返回错误</text><text x="357" y="324" class="lang-en">Return a bounded failure.</text></g>
+            <path class="rule" d="M25 383 H689"/>
+            <g class="pair key" text-anchor="start"><text x="25" y="426" class="lang-zh">权威源可重建索引</text><text x="25" y="426" class="lang-en">Rebuild from the source</text></g>
+            <text x="689" y="428" class="value" text-anchor="end">Relay → Indexer → Index</text>
+            <g class="pair note"><text x="357" y="493" class="lang-zh">没有源库复核，无法证明权限和完整性，索引不能当唯一账本</text><text x="357" y="493" class="lang-en">No source checks, no proof of access or completeness. The index is not the ledger.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">索引故障时，错误也经 Search App 逐跳返回。索引损坏可以从源数据重建；如果无法依靠源数据校验，就不能证明权限或结果完整性，因此不能把倒排索引当成权威账本。</span><span class="lang-en">Failure also returns through Search App. Rebuild a failed index from Source store. Without source validation, the index cannot become an authoritative ledger.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>图5中，倒排索引是派生视图，源库保存权威数据。</strong>正文、所有者、源版本和 outbox 在同一个数据库事务中提交；保存成功（saved）不代表已经可搜索。Relay 以至少一次的方式投递固定版本的快照或删除标记，Indexer 按 doc_id/source_version 幂等处理，并且只在收到索引确认后推进交付进度，旧版本不能覆盖新值或删除墓碑。处理中途宕机就重新投递；单调递增的源版本、删除记录的保留期和重建截止点要一起定义，详见 <a href="ch13.html">Ch13</a>。</p></div><div class="lang-en"><p><strong>Deck 5 treats the inverted index as a derived view and the source as authority.</strong> Commit body, owner, source version and outbox together; saved does not imply searchable. Relay delivers versioned snapshots/deletions at least once. Indexer applies doc_id/source_version idempotently and advances only after index acknowledgment; old versions cannot overwrite new data/tombstones. Recovery replays; version order, deletion retention and rebuild cutoffs belong together. See <a href="ch13.html">Ch13</a>.</p></div></div><div class="bilingual"><div class="lang-zh"><p>按 A10 计算，每篇文档的倒排条目占 80×20 B=1,600 B≈1.6 KB，词典、词位置、删除记录和副本另算。A4 中的五秒是新鲜度目标；发生积压时，应观察最老待处理任务的年龄。查询先取候选 id 和版本，再回源检查当前 ACL、删除状态、版本与词匹配。回源能过滤陈旧命中，却不能发现尚未入索引的新文档。如果源库或倒排索引不可用，应在限定时间内明确返回失败，不能把不完整结果说成完整结果。</p></div><div class="lang-en"><p>A10 assumes 80×20 B=1,600 B≈1.6 KB of postings/document, excluding dictionary, positions, deletions and replicas. A4’s five seconds is a freshness target; monitor oldest pending age. Retrieve candidate ids/versions, then validate current source ACL, deletion, version and term match. This removes stale hits without discovering unindexed new documents. Bound failures or incomplete results when source/index data is unavailable.</p></div></div><div class="bilingual"><div class="lang-zh"><p>如果保存和可搜索必须一起成功或失败，可以评估同一事务引擎中的全文索引。同步调用外部搜索服务仍然是第二次写入，无法回滚已经提交的源数据。本章依靠源数据重建索引，因此索引不能充当唯一账本。如果另选搜索引擎保存权威数据，就必须重新证明它的耐久性、更新、权限、备份和重建契约，不能只因它能存正文就认定它可以承担这项职责。</p></div><div class="lang-en"><p>If saving and searchability must succeed together, evaluate full-text indexing in the same transaction engine. A synchronous external search call is still a second write and cannot undo the source commit. Here the source supports rebuilding, so the derived index cannot become the sole ledger. Choosing a search engine as authority requires a separate durability/update/authorization/backup/rebuild contract rather than inferring authority from stored display fields.</p></div></div></section>
-<section><h2><span class="lang-zh">引擎：还要算上后台工作的成本</span><span class="lang-en">Engines: budget background cost after the hot path</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">引擎：还要算上后台工作的成本</span><span class="lang-en">Engines: budget background cost after the hot path</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">点查走根到叶，不等于每层都读盘</span><span class="lang-en">A tree descent is not one disk I/O per level</span></p>
         <div class="plot">
-          <svg viewBox="0 0 800 360" class="board storage-board" style="--drawing-width:800" role="img" aria-labelledby="d6s1t d6s1d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s1t d6s1d">
             <title id="d6s1t">点查走根到叶，不等于每层都读盘 / A tree descent is not one disk I/O per level</title>
             <desc id="d6s1d">示例查找键 42：根页的分隔键 40 把查找导向右叶页；有序叶页支持范围读取。缓存命中的页无需再从盘读取。 For lookup 42, separator 40 selects the right leaf page. Ordered leaves support range access; cached pages need no disk read.</desc>
-            <text x="20" y="32" text-anchor="start" class="key">B+Tree   ·   查找 / Find 42</text>
-            <rect x="251" y="56" width="298" height="72" rx="8" class="auxiliary"/>
-            <text x="400" y="86" text-anchor="middle" class="ink">根页 / Root page</text>
-            <text x="400" y="112" text-anchor="middle" class="ink">separator = 40</text>
-            <path d="M400 128 V157 H213 V176 M400 157 H590 V176" class="route"/>
-            <path d="M213 174 L213 182" class="route"/><path d="M213 191 L218 182 L208 182 Z" class="route-tip"/>
-            <path d="M590 174 L590 182" class="route"/><path d="M590 191 L595 182 L585 182 Z" class="route-tip"/>
-            <text x="210" y="153" text-anchor="end" class="note">&lt; 40</text>
-            <text x="598" y="153" text-anchor="start" class="note">≥ 40</text>
-            <rect x="63" y="191" width="300" height="76" rx="8" class="sand"/>
-            <text x="213" y="223" text-anchor="middle" class="ink">叶页 / Leaf</text>
-            <text x="213" y="249" text-anchor="middle" class="ink">10    19    26</text>
-            <rect x="437" y="191" width="300" height="76" rx="8" class="authority"/>
-            <text x="587" y="223" text-anchor="middle" class="inverse">叶页 / Leaf</text>
-            <text x="587" y="249" text-anchor="middle" class="inverse">40    [42]    51</text>
-            <path d="M363 230 L428 230" class="route"/><path d="M437 230 L428 225 L428 235 Z" class="route-tip"/>
-            <text x="22" y="309" text-anchor="start" class="note">树高描述逻辑层数；命中缓存的页不产生物理读。</text>
-            <text x="22" y="335" text-anchor="start" class="note">Height counts logical levels, not disk reads on a cache hit.</text>
+            <text x="25" y="42" class="result" text-anchor="start">B+Tree · K = 42</text>
+            <g class="pair note" text-anchor="end"><text x="689" y="44" class="lang-zh">逻辑层数 ≠ 物理读盘次数</text><text x="689" y="44" class="lang-en">Tree levels ≠ disk reads</text></g>
+            <rect x="236" y="85" width="242" height="90" rx="10" class="record"/>
+            <g class="pair key"><text x="357" y="114" class="lang-zh">根页 · 缓存命中</text><text x="357" y="114" class="lang-en">Root · cache hit</text></g>
+            <text x="357" y="157" class="value">separator = 40</text>
+            <path class="route" d="M357 176 V216 H165 V256 m-5 -7 l5 7 5 -7"/>
+            <path class="route active" d="M357 176 V216 H549 V256 m-5 -7 l5 7 5 -7"/>
+            <text x="223" y="205" class="note">&lt; 40</text>
+            <text x="486" y="205" class="focus-text">42 ≥ 40</text>
+            <rect x="25" y="260" width="280" height="98" rx="8" class="sheet"/>
+            <rect x="409" y="260" width="280" height="98" rx="8" class="sheet"/>
+            <rect x="505" y="306" width="88" height="43" rx="5" class="selected"/>
+            <g class="pair note"><text x="165" y="288" class="lang-zh">左叶页</text><text x="165" y="288" class="lang-en">Left leaf</text></g>
+            <g class="pair key"><text x="549" y="288" class="lang-zh">右叶页</text><text x="549" y="288" class="lang-en">Right leaf</text></g>
+            <path class="rule" d="M25 303 H305 M118 303 V358 M212 303 V358 M409 303 H689 M503 303 V358 M595 303 V358"/>
+            <text x="72" y="336" class="value">10</text>
+            <text x="165" y="336" class="value">19</text>
+            <text x="258" y="336" class="value">26</text>
+            <text x="456" y="336" class="value">40</text>
+            <text x="549" y="336" class="value focus-text result">42</text>
+            <text x="642" y="336" class="value">51</text>
+            <path class="route" d="M306 327 H406 m-7 -5 l7 5 -7 5"/>
+            <g class="pair"><text x="357" y="399" class="lang-zh">范围读沿叶序前进；命中根页缓存就省去这次读盘</text><text x="357" y="399" class="lang-en">Range reads follow the leaves. A cached root needs no disk read.</text></g>
+            <path class="rule" d="M25 437 H689"/>
+            <g class="pair note"><text x="357" y="476" class="lang-zh">非聚簇索引还可能回表</text><text x="357" y="476" class="lang-en">A non-clustered index can still require a row fetch.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">先看按页组织的点查：树的上层页可能已经在内存中，所以树高不等于磁盘 I/O 次数。按行存储数据，也不意味着所有关系引擎都使用聚簇主键。</span><span class="lang-en">Start with page-based lookup. Cached upper pages make tree height different from disk I/O count. Row layout does not mean every relational engine has clustered primary keys.</span></figcaption>
@@ -609,25 +922,33 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">日志先于对应数据页落盘</span><span class="lang-en">The log must reach disk before its page</span></p>
         <div class="plot">
-          <svg viewBox="0 0 858 341" class="board storage-board" style="--drawing-width:858" role="img" aria-labelledby="d6s2t d6s2d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s2t d6s2d">
             <title id="d6s2t">日志先于对应数据页落盘 / The log must reach disk before its page</title>
             <desc id="d6s2d">脏缓冲可先变化，持久化对应数据页必须越过 WAL 屏障。提交无需等待全部脏页回刷；A6 的三页写入量约为用户字节的 16.4 倍。 A buffer page can be dirty before the log is flushed. Its persistent write must follow the WAL barrier. The three-page model is about 16.4 times the 1,500-byte payload, not a universal ratio.</desc>
-            <text x="22" y="35" text-anchor="start" class="key">B+Tree   ·   写前日志 / Write-ahead logging</text>
-            <rect x="20" y="65" width="232" height="84" rx="8" class="auxiliary"/>
-            <text x="136" y="101" text-anchor="middle" class="ink">修改缓冲页</text>
-            <text x="136" y="127" text-anchor="middle" class="ink">Dirty buffer page</text>
-            <path d="M252 107 L297 107" class="route"/><path d="M306 107 L297 102 L297 112 Z" class="route-tip"/>
-            <rect x="306" y="65" width="238" height="84" rx="8" class="authority"/>
-            <text x="425" y="101" text-anchor="middle" class="inverse">相关 WAL 持久</text>
-            <text x="425" y="127" text-anchor="middle" class="inverse">Durable WAL</text>
-            <path d="M544 107 L589 107" class="route"/><path d="M598 107 L589 102 L589 112 Z" class="route-tip"/>
-            <rect x="598" y="65" width="236" height="84" rx="8" class="sand"/>
-            <text x="716" y="101" text-anchor="middle" class="ink">可回刷数据页</text>
-            <text x="716" y="127" text-anchor="middle" class="ink">Page may flush</text>
-            <path d="M26 185 H833" class="rule"/>
-            <text x="24" y="224" text-anchor="start" class="ink">A6  ·  只计三个数据页 / Three page writes only</text>
-            <text x="24" y="268" text-anchor="start" class="key">3 × 8 KiB ÷ 1,500 B ≈ 16.4×</text>
-            <text x="24" y="310" text-anchor="start" class="note">提交不等全部数据页；真实放大还受 WAL、合写与页分裂影响。</text>
+            <text x="25" y="39" class="result" text-anchor="start">B+Tree · WAL</text>
+            <g class="pair" text-anchor="end"><text x="689" y="42" class="lang-zh">提交不必等所有数据页回刷</text><text x="689" y="42" class="lang-en">Commit need not wait for all page flushes.</text></g>
+            <rect x="25" y="87" width="179" height="72" rx="8" class="slot"/>
+            <rect x="267" y="87" width="180" height="72" rx="8" class="selected"/>
+            <rect x="510" y="87" width="179" height="72" rx="8" class="record"/>
+            <path class="route" d="M205 123 H263 m-7 -5 l7 5 -7 5"/>
+            <path class="route" d="M448 123 H507 m-7 -5 l7 5 -7 5"/>
+            <g class="pair"><text x="115" y="129" class="lang-zh">修改缓冲页</text><text x="115" y="129" class="lang-en">Dirty buffer page</text></g>
+            <g class="pair focus-text"><text x="357" y="129" class="lang-zh">对应日志已持久</text><text x="357" y="129" class="lang-en">WAL durable</text></g>
+            <g class="pair key"><text x="599" y="129" class="lang-zh">才允许回刷页</text><text x="599" y="129" class="lang-en">Page may flush</text></g>
+            <path class="rule" d="M25 195 H689"/>
+            <text x="25" y="229" class="value" text-anchor="start">A6 · 1,500 B</text>
+            <text x="689" y="229" class="value key" text-anchor="end">3 × 8 KiB = 24,576 B</text>
+            <rect x="33" y="245" width="39.55" height="22" rx="4" class="selected"/>
+            <text x="87" y="263" class="note" text-anchor="start">order snapshot</text>
+            <rect x="33" y="286" width="216" height="45" rx="5" class="record"/>
+            <text x="141" y="315" class="key">snapshot · 8 KiB</text>
+            <rect x="249" y="286" width="216" height="45" rx="5" class="record"/>
+            <text x="357" y="315" class="key">index 1 · 8 KiB</text>
+            <rect x="465" y="286" width="216" height="45" rx="5" class="record"/>
+            <text x="573" y="315" class="key">index 2 · 8 KiB</text>
+            <text x="357" y="382" class="result focus-text">3 × 8,192 B ÷ 1,500 B = 16.384× ≈ 16.4×</text>
+            <text x="357" y="422" class="value">320 × 3 × 8,192 = 7,864,320 B/s ≈ 7.86 MB/s</text>
+            <g class="pair note"><text x="357" y="475" class="lang-zh">三页模型不是总写入上界：另看 WAL、页分裂与合写</text><text x="357" y="475" class="lang-en">Not a disk bound: account for WAL, splits and coalescing.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">再说明 WAL 的先后约束：缓冲页可以先被修改，但把数据页持久化之前，必须先持久相应日志。三页模型得到约 16.4 倍的写入量，这个比例只适用于 A6 的假设。</span><span class="lang-en">Add WAL ordering: dirty buffers may change first, but persistent pages cannot precede the log flush. Three pages give about 16.4× only within assumption A6.</span></figcaption>
@@ -635,11 +956,17 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">另一种引擎：先让日志可恢复</span><span class="lang-en">LSM alternative: make the write recoverable</span></p>
         <div class="plot">
-          <svg viewBox="0 0 820 509" class="board" style="--drawing-width:820" role="img" aria-labelledby="d6s3t d6s3d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s3t d6s3d">
             <title id="d6s3t">另一种引擎：先让日志可恢复 / LSM alternative: make the write recoverable</title>
             <desc id="d6s3d">这里改看 LSM，不是串接 B+Tree。引擎追加并持久化 WAL，当前只有日志确认，尚未向用户确认写入。 LSM is an alternative to B+Tree. Engine appends the record to the WAL and waits for its durability barrier; no client success yet.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d6s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d6s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d6s3.parchment.svg" x="0" y="0" width="714" height="403"/>
+            <image class="night" href="../assets/diagrams/ch37/d6s3.dracula.svg" x="0" y="0" width="714" height="403"/>
+            <g class="pair note"><text x="534" y="140" class="lang-zh">有序内存表</text><text x="534" y="140" class="lang-en">Sorted memtable</text></g>
+            <g class="pair failure"><text x="534" y="194" class="lang-zh">尚未写入</text><text x="534" y="194" class="lang-en">Not installed</text></g>
+            <g class="pair key"><text x="181" y="273" class="lang-zh">只有日志可恢复</text><text x="181" y="273" class="lang-en">Log for recovery</text></g>
+            <g class="pair failure"><text x="181" y="340" class="lang-zh">尚未返回 OK</text><text x="181" y="340" class="lang-en">No client OK yet</text></g>
+            <path class="rule" d="M25 420 H689"/>
+            <g class="pair"><text x="357" y="465" class="lang-zh">同一 API 的另一种引擎，不是 B+Tree 后面的下一站</text><text x="357" y="465" class="lang-en">An alternative behind the same API, not the next hop after B+Tree.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">现在改看同一 API 的另一种引擎 LSM，并非把它串在 B+Tree 之后。本例先持久 WAL，为恢复保留记录；只有日志确认还不足以向客户端报告成功。</span><span class="lang-en">Now switch to the LSM alternative behind the same API; it is not chained to the B+Tree. A durable WAL allows recovery, but the log ACK alone does not complete this write.</span></figcaption>
@@ -647,11 +974,17 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">引擎更新内存表，才返回成功</span><span class="lang-en">Apply in memory before acknowledging the write</span></p>
         <div class="plot">
-          <svg viewBox="0 0 1090 767" class="board" style="--drawing-width:1090" role="img" aria-labelledby="d6s4t d6s4d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s4t d6s4d">
             <title id="d6s4t">引擎更新内存表，才返回成功 / Apply in memory before acknowledging the write</title>
             <desc id="d6s4d">LSM 引擎收到 WAL 持久确认后写有序内存表，应用完成才向客户端回应；WAL 文件不会自行向内存表写入。 The engine, not the WAL file, applies the version to the memtable. Client success follows both WAL durability and memory application.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d6s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d6s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d6s4.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch37/d6s4.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <g class="pair key"><text x="533" y="139" class="lang-zh">有序内存表</text><text x="533" y="139" class="lang-en">Sorted memtable</text></g>
+            <text x="533" y="190" class="value">K → v</text>
+            <g class="pair key"><text x="181" y="251" class="lang-zh">日志已持久</text><text x="181" y="251" class="lang-en">WAL durable</text></g>
+            <g class="pair focus-text"><text x="181" y="324" class="lang-zh">引擎写入</text><text x="181" y="324" class="lang-en">Engine installs</text></g>
+            <g class="pair key"><text x="181" y="391" class="lang-zh">已应用，才确认</text><text x="181" y="391" class="lang-en">Apply before OK</text></g>
+            <g class="pair note"><text x="533" y="462" class="lang-zh">WAL 不推送数据</text><text x="533" y="462" class="lang-en">No WAL push</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">WAL 达到所需屏障后，由 Engine 更新内存表（Memtable），再向客户端返回结果。磁盘上的 WAL 文件不会自行把记录推入内存。</span><span class="lang-en">After the WAL barrier, Engine updates Memtable and replies to Client. The WAL file does not directly push records into memory.</span></figcaption>
@@ -659,11 +992,25 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">后台刷表不在用户确认路径上</span><span class="lang-en">Flush immutable tables off the write path</span></p>
         <div class="plot">
-          <svg viewBox="0 0 950 178" class="board" style="--drawing-width:950" role="img" aria-labelledby="d6s5t d6s5d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s5t d6s5d">
             <title id="d6s5t">后台刷表不在用户确认路径上 / Flush immutable tables off the write path</title>
             <desc id="d6s5d">后台线程读取冻结的内存表，异步生成不可变 SSTable。只有文件与恢复边界已安全建立后，才能回收覆盖区间的 WAL。 A background worker reads the frozen memtable and writes an immutable SSTable. WAL retirement needs an established recovery boundary; merely scheduling a flush is not enough.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d6s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d6s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d6s5.parchment.svg" x="0" y="11" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d6s5.dracula.svg" x="0" y="11" width="714" height="106"/>
+            <g class="pair note"><text x="99" y="145" class="lang-zh">写满后冻结</text><text x="99" y="145" class="lang-en">Frozen when full</text></g>
+            <g class="pair focus-text"><text x="357" y="145" class="lang-zh">后台异步刷表</text><text x="357" y="145" class="lang-en">Background flush</text></g>
+            <g class="pair key"><text x="615" y="145" class="lang-zh">不可变文件</text><text x="615" y="145" class="lang-en">Immutable file</text></g>
+            <path class="rule" d="M25 190 H689"/>
+            <g class="pair key" text-anchor="start"><text x="25" y="230" class="lang-zh">恢复所需的 WAL</text><text x="25" y="230" class="lang-en">WAL needed for recovery</text></g>
+            <g class="pair note" text-anchor="end"><text x="689" y="230" class="lang-zh">用户已收到 OK</text><text x="689" y="230" class="lang-en">Client already has OK</text></g>
+            <rect x="25" y="273" width="311" height="133" rx="8" class="risk"/>
+            <rect x="378" y="273" width="311" height="133" rx="8" class="record"/>
+            <g class="pair"><text x="181" y="312" class="lang-zh">仅安排刷表</text><text x="181" y="312" class="lang-en">Flush scheduled</text></g>
+            <g class="pair failure"><text x="181" y="372" class="lang-zh">不能回收日志</text><text x="181" y="372" class="lang-en">Keep the log</text></g>
+            <g class="pair"><text x="533" y="312" class="lang-zh">文件安全，恢复边界已建立</text><text x="533" y="312" class="lang-en">File safe, recovery boundary set</text></g>
+            <g class="pair key"><text x="533" y="372" class="lang-zh">只回收已覆盖的 WAL</text><text x="533" y="372" class="lang-en">Retire only covered WAL</text></g>
+            <path class="route" d="M337 339 H375 m-7 -5 l7 5 -7 5"/>
+            <g class="pair note"><text x="357" y="461" class="lang-zh">先确认写入，后刷表：崩溃恢复仍要能重放未覆盖的日志</text><text x="357" y="461" class="lang-en">The ACK does not wait for flush. Recovery needs uncovered records.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">内存表满后，再将其刷成不可变的 SSTable 文件。后台刷表不意味着可以提前删除 WAL；只有确定恢复边界后，才能回收相应日志。</span><span class="lang-en">Flush immutable SSTables when memory fills. Async flush does not justify deleting needed WAL; retire logs only after the recovery boundary is established.</span></figcaption>
@@ -671,50 +1018,62 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">点查跨层找版本，合并会重写文件</span><span class="lang-en">A point read reconciles versions; compaction rewrites them</span></p>
         <div class="plot">
-          <svg viewBox="0 0 852 378" class="board storage-board" style="--drawing-width:852" role="img" aria-labelledby="d6s6t d6s6d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s6t d6s6d">
             <title id="d6s6t">点查跨层找版本，合并会重写文件 / A point read reconciles versions; compaction rewrites them</title>
             <desc id="d6s6d">示例键 k 的新墓碑位于内存，更旧的值位于磁盘。Bloom 否定只排除一个文件；可能命中还需要查。后台合并以额外写入换取较少的读探测。 A newer tombstone suppresses an older disk value for k. A negative Bloom check skips one file; a maybe still needs a probe. Compaction trades extra writes for fewer probes, and backlog can stall writes.</desc>
-            <text x="20" y="32" text-anchor="start" class="key">点查 K / Lookup K</text>
-            <text x="515" y="32" text-anchor="start" class="ink">证据 / Evidence</text>
-            <path d="M20 49 H832" class="rule"/>
-            <rect x="20" y="63" width="220" height="70" rx="8" class="auxiliary"/>
-            <text x="130" y="92" text-anchor="middle" class="ink">Memtable</text>
-            <text x="130" y="118" text-anchor="middle" class="ink">内存</text>
-            <rect x="260" y="63" width="229" height="70" rx="8" class="risk"/>
-            <text x="374.5" y="105" text-anchor="middle" class="ink">v8 · DELETE</text>
-            <text x="518" y="91" text-anchor="start" class="ink">最新墓碑</text>
-            <text x="518" y="117" text-anchor="start" class="ink">Newest tombstone</text>
-            <rect x="20" y="145" width="220" height="70" rx="8" class="sand"/>
-            <text x="130" y="174" text-anchor="middle" class="ink">SSTable A</text>
-            <text x="130" y="200" text-anchor="middle" class="ink">磁盘 / Disk</text>
-            <rect x="260" y="145" width="229" height="70" rx="8" class="auxiliary"/>
-            <text x="374.5" y="187" text-anchor="middle" class="ink">Bloom: no</text>
-            <text x="518" y="173" text-anchor="start" class="ink">不含 K，跳过这一文件</text>
-            <text x="518" y="199" text-anchor="start" class="ink">Skip this file for K</text>
-            <rect x="20" y="227" width="220" height="70" rx="8" class="sand"/>
-            <text x="130" y="256" text-anchor="middle" class="ink">SSTable B</text>
-            <text x="130" y="282" text-anchor="middle" class="ink">磁盘 / Disk</text>
-            <rect x="260" y="227" width="229" height="70" rx="8" class="auxiliary"/>
-            <text x="374.5" y="256" text-anchor="middle" class="ink">Bloom: maybe</text>
-            <text x="374.5" y="282" text-anchor="middle" class="ink">v6 · value</text>
-            <text x="518" y="255" text-anchor="start" class="ink">旧值不能复活 K</text>
-            <text x="518" y="281" text-anchor="start" class="ink">v6 cannot revive K</text>
-            <path d="M20 316 H832" class="rule"/>
-            <text x="20" y="351" text-anchor="start" class="note">后台合并重写文件 / Compaction rewrites files; backlog can stall writes.</text>
+            <text x="25" y="39" class="result" text-anchor="start">Lookup K</text>
+            <g class="pair note" text-anchor="end"><text x="689" y="41" class="lang-zh">只排除单个文件，不能判定整个范围为空</text><text x="689" y="41" class="lang-en">Bloom can exclude one file for K, not a whole range.</text></g>
+            <rect x="25" y="76" width="664" height="175" rx="8" class="sheet"/>
+            <path class="rule" d="M25 133 H689 M25 192 H689 M181 76 V251 M394 76 V251"/>
+            <text x="103" y="110">Memtable</text>
+            <text x="288" y="110" class="value failure">v8 · DELETE</text>
+            <g class="pair failure"><text x="542" y="110" class="lang-zh">最新墓碑</text><text x="542" y="110" class="lang-en">Newest tombstone</text></g>
+            <text x="103" y="168">SSTable A</text>
+            <text x="288" y="168" class="value note">Bloom: no</text>
+            <g class="pair note"><text x="542" y="168" class="lang-zh">本次点查跳过 A</text><text x="542" y="168" class="lang-en">Skip A for this key</text></g>
+            <text x="103" y="226">SSTable B</text>
+            <text x="288" y="226" class="value key">maybe → probe v6</text>
+            <g class="pair key"><text x="542" y="226" class="lang-zh">旧值不能复活 K</text><text x="542" y="226" class="lang-en">Older v6 cannot revive K</text></g>
+            <g class="pair"><text x="357" y="285" class="lang-zh">合并重写文件，减少读探测；积压会减速甚至停写</text><text x="357" y="285" class="lang-en">Compaction rewrites files for fewer probes. Backlog can stall writes.</text></g>
+            <text x="25" y="343" class="value" text-anchor="start">A12 · 10 MB/s × WA</text>
+            <text x="689" y="343" class="key" text-anchor="end">100 MB/s budget</text>
+            <text x="25" y="387" class="value" text-anchor="start">WA = 6</text>
+            <text x="25" y="427" class="value" text-anchor="start">WA = 12</text>
+            <text x="25" y="448" class="failure" text-anchor="start">→ 120 MB/s</text>
+            <rect x="145" y="362" width="240" height="35" rx="5" class="record"/>
+            <text x="265" y="385" class="key">60 MB/s</text>
+            <rect x="145" y="416" width="400" height="35" rx="5" class="record"/>
+            <rect x="545" y="416" width="80" height="35" rx="5" class="risk"/>
+            <text x="445" y="439" class="key">100 MB/s</text>
+            <text x="585" y="439" class="failure">+20</text>
+            <path class="route dashed" d="M545 352 V457"/>
+            <g class="pair note"><text x="357" y="485" class="lang-zh">写放大含 WAL、刷表与合并；合并还要读 I/O 与临时空间</text><text x="357" y="485" class="lang-en">WA includes WAL, flush and compaction. Budget reads and temporary space too.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">最后补上合并的成本。读取要合并内存和各层文件中的版本与墓碑；Bloom 过滤器只能排除不含某个点查键的文件，不能直接回答范围查询。合并积压最终可能让写入阻塞。</span><span class="lang-en">Complete the compaction cost. Reads reconcile versions and tombstones across memory and files. Bloom filters exclude point-lookup files, not whole range scans. Backlog can eventually stall writes.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p><strong>图6分帧展示同一 API 背后的两种候选引擎。</strong>B+Tree 按页组织有序键：点查沿树查找，范围读沿叶序展开。上层页命中缓存后，树高就不等于物理 I/O 次数；非聚簇索引还可能需要回表。修改缓冲页会生成 WAL，回刷持久数据页前，必须先持久相应日志。<a href="#ref-wal">[7]</a> 索引数量、页分裂、整页日志和同页合写，都会影响实际放大，A6 的 16.384 倍只是简化模型。</p></div><div class="lang-en"><p><strong>Deck 6 shows two alternatives behind one API, not two stores in series.</strong> B+Tree orders keys in pages, descends for point access and follows leaf order for ranges. Cached upper pages make height differ from physical I/O; a non-clustered index may need a row fetch. Buffer changes generate WAL, whose relevant records must be durable before persistent-page flush.<a href="#ref-wal">[7]</a> Indexes, splits, full-page logs and coalescing determine actual amplification; A6’s 16.384× is only a model.</p></div></div><div class="bilingual"><div class="lang-zh"><p>本例的 LSM 路径选择“WAL 持久化 → 引擎写入 memtable → 返回成功”，SSTable 刷表和合并则在后台进行。只有 WAL 文件，还不代表已经完成内存应用；恢复所需的日志也不能过早回收。<a href="#ref-lsm">[5]</a><a href="#ref-rocks-sync">[13]</a> LSM 结构本身不强制逐笔同步落盘。RocksDB 默认的非同步写可以幸存进程退出，却可能在机器故障时丢失最近的写入，因此需要按业务要求配置 <code>WriteOptions.sync=true</code> 等持久化策略。<a href="#ref-rocks-sync">[13]</a></p></div><div class="lang-en"><p>The LSM path here chooses durable WAL → engine installs Memtable → success; SSTable flush and compaction run in the background. WAL existence alone is not completed memory application, and required recovery logs must be retained.<a href="#ref-lsm">[5]</a><a href="#ref-rocks-sync">[13]</a> The structure does not force synchronous writes. RocksDB’s default non-sync writes can survive process failure yet lose recent writes on machine failure; configure a durability policy such as <code>WriteOptions.sync=true</code> when required.<a href="#ref-rocks-sync">[13]</a></p></div></div><h3><span class="lang-zh">先统一写放大的口径，再算持续负载</span><span class="lang-en">Define amplification before budgeting sustained load</span></h3><div class="bilingual"><div class="lang-zh"><p>本章把写放大 WA 定义为“引擎写到存储设备的字节量 ÷ 用户字节量”，包含 WAL、刷表和合并；NAND 内部的放大另算。按 A12，用户输入为 10 MB/s，磁盘写入预算为 100 MB/s：WA=6 时需要写入 60 MB/s，WA=12 时则要写入 120 MB/s，已经超过预算。还要为合并的读取 I/O、临时空间和尾延迟留出预算，不能只看 WAL 顺序写很快，就认定持续吞吐足够。有些产品的指标不包含 WAL，比较之前必须统一分子的范围。</p></div><div class="lang-en"><p>Here WA is engine bytes written to storage per user byte, including WAL, flush and compaction; internal NAND amplification is separate. A12’s 10 MB/s input and 100 MB/s write budget yield 60 MB/s at WA=6 but 120 MB/s at WA=12, already over budget. Compaction reads, temporary space and tail latency also matter. Sequential WAL speed is not sustained-throughput proof; align numerators when product metrics exclude WAL.</p></div></div><div class="bilingual"><div class="lang-zh"><p>尚未合并的文件和版本越多，查找工作与空间压力越大；合并时输入、输出文件同时存在，还会占用临时空间。RocksDB 的不可变内存表、L0 文件或待合并字节积压，都可能触发减速或停写。<a href="#ref-stalls">[9]</a> 因此要限制输入流量，为后台任务预留资源，并测量积压恢复的速度；增加应用实例并不能解决合并瓶颈。读取仍需合并版本与墓碑。如果旧值或能够恢复旧值的副本还存在，就不能仅凭墓碑的年龄将其删除。</p></div><div class="lang-en"><p>More uncompacted files/versions increase lookup work and space pressure, while simultaneous inputs/outputs need temporary space. RocksDB can slow or stop writes for immutable-memtable, L0-file or pending-compaction backlogs.<a href="#ref-stalls">[9]</a> Bound ingestion, reserve background resources and measure recovery; application replicas do not fix this bottleneck. Reads reconcile versions/tombstones; age alone cannot justify deleting a tombstone while older values or restoring replicas remain.</p></div></div><div class="bilingual"><div class="lang-zh"><p>正确构建且未损坏的 Bloom 过滤器，对已插入的键没有假阴性。它回答 no 时，可以跳过该文件的点查；回答 maybe 时，仍要查询索引或数据，不过缓存可能省去物理 I/O。过滤器本身不返回值，也不能把整个范围判为空。<a href="#ref-bigtable">[1]</a> B+Tree 和 LSM 都能做点查与范围读，事务和复制保证则要另看协议。选型压测应保留真实的键偏斜、索引、压缩和后台任务；论文提倡按负载选择合适的结构，并不意味着每张表都要引入一套新系统。<a href="#ref-osfa">[6]</a></p></div><div class="lang-en"><p>An intact, correctly built Bloom filter has no false negatives for inserted keys: no skips a point-lookup file; maybe still needs index/data probes, possibly served from cache. It returns no value and cannot declare an entire range empty.<a href="#ref-bigtable">[1]</a> Both B+Tree and LSM support point/range access; transactions and replication are separate protocols. Benchmark real skew, indexes, compression and background work. Workload specialization does not demand a new system for every table.<a href="#ref-osfa">[6]</a></p></div></div></section>
-<section><h2><span class="lang-zh">列条带：只读所需字段，在完整快照上聚合</span><span class="lang-en">Column stripes: a few fields, one complete snapshot</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">列条带：只读所需字段，在完整快照上聚合</span><span class="lang-en">Column stripes: a few fields, one complete snapshot</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">先固定 SUM 的统计截止点</span><span class="lang-en">Pin a snapshot for the SUM</span></p>
         <div class="plot">
-          <svg viewBox="0 0 550 297" class="board" style="--drawing-width:550" role="img" aria-labelledby="d7s1t d7s1d">
+          <svg viewBox="0 0 714 506" class="board" style="--drawing-width:714" role="img" aria-labelledby="d7s1t d7s1d">
             <title id="d7s1t">先固定 SUM 的统计截止点 / Pin a snapshot for the SUM</title>
             <desc id="d7s1d">分析者请求对快照 S 的所有金额求和；查询根节点以同一不可变清单决定需要的片段。 The analyst requests SUM(amount) at snapshot S. The immutable manifest defines exactly which fragments belong to that result.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d7s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d7s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d7s1.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch37/d7s1.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <text x="25" y="146" class="value" text-anchor="start">Q · SUM(amount)</text>
+            <g class="pair key" text-anchor="end"><text x="689" y="143" class="lang-zh">以快照 S 的导出截止点为准</text><text x="689" y="143" class="lang-en">Cutoff: the export captured in snapshot S</text></g>
+            <rect x="25" y="187" width="664" height="200" rx="10" class="record dashed"/>
+            <text x="44" y="222" class="value key" text-anchor="start">S · manifest M1</text>
+            <g class="pair" text-anchor="end"><text x="668" y="221" class="lang-zh">可信、完整、不可变</text><text x="668" y="221" class="lang-en">Trusted, complete, immutable</text></g>
+            <path class="rule" d="M25 257 H689 M357 257 V387"/>
+            <text x="191" y="295" class="key">Fragment A</text>
+            <text x="523" y="295" class="key">Fragment B</text>
+            <text x="191" y="348" class="value">hash = hA</text>
+            <text x="523" y="348" class="value">hash = hB</text>
+            <g class="pair focus-text"><text x="357" y="431" class="lang-zh">只合计这份清单中互不重叠的片段</text><text x="357" y="431" class="lang-en">Sum exactly the disjoint fragments listed here.</text></g>
+            <g class="pair note"><text x="357" y="480" class="lang-zh">允许导出有延迟，不允许把另一快照的数据混进来</text><text x="357" y="480" class="lang-en">Export lag is allowed. Mixing snapshots is not.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">这里换成只读分析：对同一份快照中的 amount 求总和。报表可以容忍导出延迟，但必须明确统计截止点。</span><span class="lang-en">Switch to read-only analysis: sum amount in one snapshot. Export lag is allowed, but the statistical cutoff must be explicit.</span></figcaption>
@@ -722,23 +1081,26 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">每个片段只取 amount 条带</span><span class="lang-en">Project the amount stripe, not a full row</span></p>
         <div class="plot">
-          <svg viewBox="0 0 820 346" class="board storage-board" style="--drawing-width:820" role="img" aria-labelledby="d7s2t d7s2d">
+          <svg viewBox="0 0 714 506" class="board" style="--drawing-width:714" role="img" aria-labelledby="d7s2t d7s2d">
             <title id="d7s2t">每个片段只取 amount 条带 / Project the amount stripe, not a full row</title>
             <desc id="d7s2d">在片段 A，Leaf A 只读每行 8 字节的 amount，不需要 ID、状态和其他字段。1,261,440,000 行的 10.09 GB 是全快照总量。 Leaf A reads the 8-byte amount stripe from its fragment, not every field of a 1,500-byte row. Roughly 10.09 GB is the total for all fragments.</desc>
-            <text x="20" y="32" text-anchor="start" class="key">快照 S · 片段 A / Snapshot S · Fragment A</text>
-            <rect x="20" y="62" width="227" height="168" rx="8" class="empty"/>
-            <text x="133.5" y="140" text-anchor="middle" class="ink">order_id</text>
-            <text x="133.5" y="166" text-anchor="middle" class="ink">跳过 / Skip</text>
-            <rect x="265" y="62" width="282" height="168" rx="8" class="authority"/>
-            <text x="406" y="127" text-anchor="middle" class="inverse">amount</text>
-            <text x="406" y="153" text-anchor="middle" class="inverse">a₁   a₂   a₃   …</text>
-            <text x="406" y="179" text-anchor="middle" class="inverse">8 B / row</text>
-            <rect x="565" y="62" width="234" height="168" rx="8" class="empty"/>
-            <text x="682" y="140" text-anchor="middle" class="ink">status, …</text>
-            <text x="682" y="166" text-anchor="middle" class="ink">跳过 / Skip</text>
-            <text x="20" y="268" text-anchor="start" class="ink">Leaf A 只投影 amount；其他片段各自扫描同一列。</text>
-            <text x="20" y="300" text-anchor="start" class="key">All fragments: 1,261,440,000 × 8 B ≈ 10.09 GB</text>
-            <text x="20" y="329" text-anchor="start" class="note">这是全快照字节量，不是每个片段的大小。 / Total, not per fragment.</text>
+            <text x="25" y="45" class="value key" text-anchor="start">S · M1 · Fragment A</text>
+            <text x="689" y="45" class="result focus-text" text-anchor="end">Leaf A → amount</text>
+            <rect x="25" y="84" width="188" height="203" rx="8" class="sheet dashed"/>
+            <rect x="232" y="84" width="250" height="203" rx="8" class="selected"/>
+            <rect x="501" y="84" width="188" height="203" rx="8" class="sheet dashed"/>
+            <text x="119" y="124" class="value">order_id</text>
+            <text x="357" y="124" class="value">amount</text>
+            <text x="595" y="124" class="value">status, …</text>
+            <path class="rule" d="M25 143 H213 M232 143 H482 M501 143 H689"/>
+            <g class="pair note"><text x="119" y="218" class="lang-zh">跳过</text><text x="119" y="218" class="lang-en">Skip</text></g>
+            <g class="pair note"><text x="595" y="218" class="lang-zh">跳过</text><text x="595" y="218" class="lang-en">Skip</text></g>
+            <text x="357" y="189" class="value key">a₁   a₂   a₃   …</text>
+            <text x="357" y="250" class="result focus-text">8 B / row</text>
+            <g class="pair key"><text x="357" y="330" class="lang-zh">所有片段合计，不是单片大小</text><text x="357" y="330" class="lang-en">Across all fragments, not per fragment</text></g>
+            <text x="357" y="387" class="result">1,261,440,000 × 8 B = 10.09152 GB ≈ 10.09 GB</text>
+            <path class="rule" d="M25 414 H689"/>
+            <g class="pair note"><text x="357" y="458" class="lang-zh">如再读 1 B 的 status，合计 11.35296 GB；整行是 1,500 B</text><text x="357" y="458" class="lang-en">Including 1 B of status gives 11.35296 GB. A full row is 1,500 B.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">叶子节点（Leaf）只扫描金额条带。10.09 GB 是所有片段的金额列合计，并非每片的大小；这一帧先展示 Leaf A 的处理。</span><span class="lang-en">A leaf scans only amount. The 10.09 GB is the total across all fragments, not per fragment; this frame starts with Leaf A.</span></figcaption>
@@ -746,11 +1108,22 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">并行的片段互不重叠，共用快照</span><span class="lang-en">Fan out over disjoint fragments of S</span></p>
         <div class="plot">
-          <svg viewBox="0 0 890 326" class="board" style="--drawing-width:890" role="img" aria-labelledby="d7s3t d7s3d">
+          <svg viewBox="0 0 714 506" class="board" style="--drawing-width:714" role="img" aria-labelledby="d7s3t d7s3d">
             <title id="d7s3t">并行的片段互不重叠，共用快照 / Fan out over disjoint fragments of S</title>
             <desc id="d7s3d">根节点分派清单 S 的 A、B 两片；每个叶节点只读取自己片段的金额列，两项可以并行。 The query root assigns disjoint fragments A and B of the same manifest S. Each leaf scans only its own amount stripe; neither waits for the other.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d7s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d7s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d7s3.parchment.svg" x="0" y="0" width="714" height="370"/>
+            <image class="night" href="../assets/diagrams/ch37/d7s3.dracula.svg" x="0" y="0" width="714" height="370"/>
+            <text x="345" y="104" class="note" text-anchor="end">SUM(S.amount)</text>
+            <text x="88" y="257" class="note" text-anchor="end">amount</text>
+            <text x="626" y="257" class="note" text-anchor="start">amount</text>
+            <text x="357" y="249" class="value key">Q · S · M1</text>
+            <g class="pair key"><text x="99" y="119" class="lang-zh">独立读取 A</text><text x="99" y="119" class="lang-en">Independent A</text></g>
+            <g class="pair key"><text x="615" y="119" class="lang-zh">独立读取 B</text><text x="615" y="119" class="lang-en">Independent B</text></g>
+            <text x="357" y="302" class="result focus-text">A ∩ B = ∅</text>
+            <text x="357" y="338" class="value">A ∪ B = S</text>
+            <rect x="25" y="375" width="664" height="100" rx="10" class="record"/>
+            <g class="pair"><text x="357" y="410" class="lang-zh">同一份清单，两个叶节点并行读取自己的金额列</text><text x="357" y="410" class="lang-en">Same manifest: the two leaves read their own amount stripes in parallel.</text></g>
+            <g class="pair key"><text x="357" y="453" class="lang-zh">重叠会重复计算；片段不全会漏算</text><text x="357" y="453" class="lang-en">Overlap counts rows twice. Missing fragments omit rows.</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">再让第二个片段并行处理。各片段必须互不重叠，并且来自同一份快照，否则把部分和相加时，会重复计算或漏掉订单。</span><span class="lang-en">Add the second fragment in parallel. Fragments must be disjoint and use the same snapshot, or combining partial sums double-counts or misses orders.</span></figcaption>
@@ -758,11 +1131,33 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">收到全部部分和，才返回精确总和</span><span class="lang-en">Merge every partial before reporting the total</span></p>
         <div class="plot">
-          <svg viewBox="0 0 1090 837" class="board" style="--drawing-width:1090" role="img" aria-labelledby="d7s4t d7s4d">
+          <svg viewBox="0 0 714 506" class="board" style="--drawing-width:714" role="img" aria-labelledby="d7s4t d7s4d">
             <title id="d7s4t">收到全部部分和，才返回精确总和 / Merge every partial before reporting the total</title>
             <desc id="d7s4d">A、B 对各自的同快照片段并行执行同一段局部计算。条带返回值给对应 Leaf，Leaf 返回部分和，根按清单收齐后才向分析者返回总和。 Both fragments run the same branch independently: values return to their own leaf and partial sums to the root. Only a complete manifest permits an exact total.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d7s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d7s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d7s4.parchment.svg" x="0" y="0" width="714" height="370"/>
+            <image class="night" href="../assets/diagrams/ch37/d7s4.dracula.svg" x="0" y="0" width="714" height="370"/>
+            <text x="345" y="104" class="note" text-anchor="end">SUM(S.amount)</text>
+            <text x="88" y="257" class="note" text-anchor="end">amount</text>
+            <text x="626" y="257" class="note" text-anchor="start">amount</text>
+            <text x="357" y="249" class="value key">Q · S · M1</text>
+            <path class="route dashed" d="M151 288 V216"/><path class="route" d="M151 216 m-5 7 l5 -7 5 7"/>
+            <text x="163" y="257" class="key" text-anchor="start">Values</text>
+            <path class="route dashed" d="M563 288 V216"/><path class="route" d="M563 216 m-5 7 l5 -7 5 7"/>
+            <text x="551" y="257" class="key" text-anchor="end">Values</text>
+            <path class="route dashed" d="M99 156 V122 H301 V155"/><path class="route" d="M301 155 m-5 -7 l5 7 5 -7"/>
+            <text x="148" y="109" class="key">A: 100¢</text>
+            <path class="route dashed" d="M615 156 V122 H413 V155"/><path class="route" d="M413 155 m-5 -7 l5 7 5 -7"/>
+            <text x="571" y="109" class="key">B: 200¢</text>
+            <path class="route dashed" d="M388 156 V84"/><path class="route" d="M388 84 m-5 7 l5 -7 5 7"/>
+            <text x="397" y="103" class="key" text-anchor="start">300¢</text>
+            <rect x="25" y="366" width="664" height="117" rx="10" class="record"/>
+            <path class="rule" d="M242 380 V469 M463 380 V469"/>
+            <text x="134" y="400" class="value key">A, A, B → A, B</text>
+            <g class="pair"><text x="134" y="446" class="lang-zh">相同回执只计一次</text><text x="134" y="446" class="lang-en">Count identical A once</text></g>
+            <text x="353" y="400" class="value">100¢ + 200¢</text>
+            <g class="pair focus-text"><text x="353" y="447" class="lang-zh">清单收齐才报 300 分</text><text x="353" y="447" class="lang-en">Both in: exact 300¢</text></g>
+            <text x="576" y="400" class="value">1,500 ÷ 8 = 187.5</text>
+            <g class="pair note"><text x="576" y="446" class="lang-zh">原始字节比，非提速</text><text x="576" y="446" class="lang-en">Bytes, not speedup</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">中间一段对 A、B 两片并行执行：各条带的值返回本片 Leaf，本片部分和再回到根。根收齐清单中的两项才返回总和。1,500÷8=187.5 是原始字节比，不是提速倍数。</span><span class="lang-en">The branch runs independently for A and B: stripe values return to their own leaf, then partial sums to the root. Only both partials complete the manifest. The 1,500÷8=187.5 ratio is raw bytes, not speedup.</span></figcaption>
@@ -770,11 +1165,33 @@ RETURNING upload_id, state, object_version;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">缺少 B 时，A 的部分和不是总和</span><span class="lang-en">Missing B means there is no exact total</span></p>
         <div class="plot">
-          <svg viewBox="0 0 1090 817" class="board" style="--drawing-width:1090" role="img" aria-labelledby="d7s5t d7s5d">
+          <svg viewBox="0 0 714 506" class="board" style="--drawing-width:714" role="img" aria-labelledby="d7s5t d7s5d">
             <title id="d7s5t">缺少 B 时，A 的部分和不是总和 / Missing B means there is no exact total</title>
             <desc id="d7s5d">片段 B 无法读取且有界重试未成功；Leaf B 向根报告失败，根标明结果不完整，不能把 A 的部分和包装成精确值。 After bounded retries, stripe B remains unreadable. Leaf B reports failure to the root and the root reports incomplete to the analyst, not an exact A-only sum.</desc>
-            <image class="paper" href="../assets/diagrams/ch37/d7s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch37/d7s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch37/d7s5.parchment.svg" x="0" y="0" width="714" height="370"/>
+            <image class="night" href="../assets/diagrams/ch37/d7s5.dracula.svg" x="0" y="0" width="714" height="370"/>
+            <text x="345" y="104" class="note" text-anchor="end">SUM(S.amount)</text>
+            <text x="88" y="257" class="note" text-anchor="end">amount</text>
+            <text x="626" y="257" class="note" text-anchor="start">amount</text>
+            <text x="357" y="249" class="value key">Q · S · M1</text>
+            <path class="route dashed" d="M151 288 V216"/><path class="route" d="M151 216 m-5 7 l5 -7 5 7"/>
+            <text x="163" y="257" class="key" text-anchor="start">Values</text>
+            <path class="route fault dashed" d="M563 288 V216"/><path class="route fault" d="M563 216 m-5 7 l5 -7 5 7"/>
+            <text x="551" y="257" class="failure" text-anchor="end">Read failed</text>
+            <path class="route dashed" d="M99 156 V122 H301 V155"/><path class="route" d="M301 155 m-5 -7 l5 7 5 -7"/>
+            <text x="148" y="109" class="key">A: 100¢</text>
+            <path class="route fault dashed" d="M615 156 V122 H413 V155"/><path class="route fault" d="M413 155 m-5 -7 l5 7 5 -7"/>
+            <text x="571" y="109" class="failure">B missing</text>
+            <path class="route fault dashed" d="M388 156 V84"/><path class="route fault" d="M388 84 m-5 7 l5 -7 5 7"/>
+            <text x="397" y="103" class="failure" text-anchor="start">INCOMPLETE</text>
+            <rect x="25" y="366" width="664" height="117" rx="10" class="risk"/>
+            <path class="rule" d="M242 380 V469 M463 380 V469"/>
+            <text x="134" y="401" class="value key">A = 100¢</text>
+            <g class="pair"><text x="134" y="446" class="lang-zh">已收齐 A</text><text x="134" y="446" class="lang-en">A accepted</text></g>
+            <g class="pair"><text x="353" y="401" class="lang-zh">仅重试缺失的 B</text><text x="353" y="401" class="lang-en">Retry missing B</text></g>
+            <g class="pair failure"><text x="353" y="449" class="lang-zh">有界重试仍失败</text><text x="353" y="449" class="lang-en">Retries exhausted</text></g>
+            <text x="576" y="404" class="value failure">INCOMPLETE</text>
+            <g class="pair failure"><text x="576" y="446" class="lang-zh">不能返回 100 分</text><text x="576" y="446" class="lang-en">No exact 100¢</text></g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">B 片段失败时，故障沿红线逐跳返回，不能把 A 的部分和称为准确总和。如果有界重试后仍失败，就明确报告结果不完整。</span><span class="lang-en">A failed B fragment returns failure through Leaf B and Query Root. Never present A’s partial sum as an exact total. Report incomplete results if bounded retries fail.</span></figcaption>

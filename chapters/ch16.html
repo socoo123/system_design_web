@@ -8,18 +8,24 @@
   <link rel="stylesheet" href="../assets/css/style.css">
   <link rel="stylesheet" href="../assets/css/field-guide.css?v=20261201">
   <style>
-    #ch16 .plot .thread-map { width: calc(var(--drawing-width) * clamp(.82px, .10cqi, 1px)); }
-    #ch16 .thread-map text { font-family: var(--sans); fill: rgb(var(--fg-strong)); }
-    #ch16 .thread-map .label { font-size: 20px; font-weight: 650; }
-    #ch16 .thread-map .small { font-size: 18px; font-weight: 550; }
-    #ch16 .thread-map .heading { font-size: 21px; font-weight: 700; }
-    #ch16 .thread-map .record { fill: #3D6083; stroke: #819FBD; stroke-width: 2; }
-    #ch16 .thread-map .on-record { fill: #FFF; font-size: 19px; font-weight: 650; }
-    #ch16 .thread-map .view-cell { fill: #C9AD8152; stroke: #968371; stroke-width: 2; }
-    #ch16 .thread-map .slice { fill: #9F9CB74D; stroke: #858396; stroke-width: 2; }
-    #ch16 .thread-map .anchor { fill: #A44722; stroke: #C07850; stroke-width: 2; }
-    #ch16 .thread-map .denied { fill: #B5524712; stroke: #B55247; stroke-width: 2; stroke-dasharray: 5 4; }
-    #ch16 .thread-map .link { fill: none; stroke: #70828D; stroke-width: 3; }
+    #ch16 .dg-v2 .board { fill: rgb(var(--dg-text)); font: 500 16px var(--sans); font-variant-numeric: tabular-nums; }
+    #ch16 .dg-v2 .sheet { fill: rgb(var(--dg-node)); stroke: rgb(var(--dg-node-line)); }
+    #ch16 .dg-v2 .record { fill: rgb(var(--dg-store-soft)); stroke: rgb(var(--dg-store)); }
+    #ch16 .dg-v2 .slice { fill: rgb(var(--dg-async-soft)); stroke: rgb(var(--dg-async)); }
+    #ch16 .dg-v2 .anchor { fill: rgb(var(--dg-hot-soft)); stroke: rgb(var(--dg-hot)); stroke-width: 2; }
+    #ch16 .dg-v2 .denied { fill: rgb(var(--dg-fail-soft)); stroke: rgb(var(--dg-fail)); stroke-width: 1.5; stroke-dasharray: 6 4; }
+    #ch16 .dg-v2 .rule { fill: none; stroke: rgb(var(--dg-node-line)); stroke-width: 1.25; }
+    #ch16 .dg-v2 .route { fill: none; stroke: rgb(var(--dg-ink)); stroke-width: 1.8; stroke-linejoin: round; }
+    #ch16 .dg-v2 .trace { fill: none; stroke: rgb(var(--dg-hot)); stroke-width: 2.5; stroke-linejoin: round; }
+    #ch16 .dg-v2 .field { fill: rgb(var(--dg-muted)); font-size: 15px; }
+    #ch16 .dg-v2 .value { font-family: var(--mono); font-weight: 600; }
+    #ch16 .dg-v2 .result { font-size: 20px; font-weight: 680; }
+    #ch16 .dg-v2 .key { fill: rgb(var(--dg-store)); font-weight: 650; }
+    #ch16 .dg-v2 .focus-text { fill: rgb(var(--dg-hot-text)); font-weight: 680; }
+    #ch16 .dg-v2 .failure { fill: rgb(var(--dg-fail)); font-weight: 650; }
+    #ch16 .dg-v2 .paired { text-anchor: middle; }
+    [data-locale="both"] #ch16 .dg-v2 .paired > text.lang-zh { transform: translateY(-10px); }
+    [data-locale="both"] #ch16 .dg-v2 .paired > text.lang-en { transform: translateY(11px); font-size: 14px; }
   </style>
   <script src="../assets/js/boot.js"></script>
 </head>
@@ -48,27 +54,72 @@
 
 <section class="goal"><h2><span class="lang-zh">三个决定：怎样保存关系、公开正文和确认接收</span><span class="lang-en">Three decisions: relationships, visibility and acceptance</span></h2><div class="bilingual"><div class="lang-zh"><ul><li><strong>保存真实关系，限制每次读取量：</strong>系统用 parent_id 记录直接回复谁，用 root_id 记录属于哪一楼。首屏取 20 个一级楼，每楼只预览 3 条回复。</li><li><strong>游标记录翻页位置：</strong>正文能否公开，仍由当前审核状态决定。曾经公开的楼可以保留不含正文的容器；从未公开的评论不进入公共列表。</li><li><strong>分清两种接收确认：</strong>评论正文和待发送审核消息（outbox）在同一事务中提交后，接口才返回 202。点赞只在内存中接收，允许故障时丢失，但哪些用户已赞、点赞总数和待入库增量仍须原子更新。</li></ul></div><div class="lang-en"><ul><li><strong>Store real links, read bounded slices:</strong> parent_id stores direct parentage; root_id supports per-thread paging, with twenty roots and three previews each.</li><li><strong>Cursors anchor position:</strong> bodies follow current moderation. Previously public roots can retain bodyless containers; never-public comments stay out of shared lists.</li><li><strong>Separate acceptance contracts:</strong> commit body and outbox before 202. Memory-accepted likes may be lost, but membership, total and delta still change atomically.</li></ul></div></div></section>
 <section><h2><span class="lang-zh">30 秒开场：先说范围，再算预算</span><span class="lang-en">The 30-second open and useful budgets</span></h2><div class="bilingual"><div class="lang-zh"><p>可以这样开场：“我设计的是帖子下的评论。系统保存任意深度的真实回复关系，界面则只展示一级楼，并把同楼回复摊平。列表按时间倒序，一级楼和每楼的回复分别使用复合游标翻页。评论先审后发，作者通过专用接口查看自己的待审状态（pending）。热点读取使用旁路缓存，缓存故障时限制回源；正文撤回后，服务端继续发送旧正文的窗口目标为不超过 5 秒。”</p><p>本轮不设计关注关系、推荐排序和跨地域双活。下面的数字都是教学假设，需要用完整页面请求压测验证，不能当作某个平台的生产能力。</p></div><div class="lang-en"><p>Design comments under a post, storing arbitrary parent depth while rendering roots and flattened replies. Use newest-first composite cursors for roots and each thread. Moderate before publication, with a private author status endpoint. Cache hot reads, cap origin during failure and target a five-second server-send withdrawal window.</p><p>Follow graphs, recommendations and regional active-active are outside scope. The numbers below are teaching assumptions to benchmark using complete page requests, not production capacity claims.</p></div></div><details><summary><span class="lang-zh">展开查看假设 A1–A10</span><span class="lang-en">Expand assumptions A1–A10</span></summary><table><thead><tr><th><span class="lang-zh">假设编号</span> <span class="lang-en">Assumption</span></th><th><span class="lang-zh">取值与算式</span> <span class="lang-en">Values and arithmetic</span></th><th><span class="lang-zh">这些假设怎样影响设计</span> <span class="lang-en">Design consequence</span></th></tr></thead><tbody><tr><td><span class="lang-zh">A1 · 日活</span> <span class="lang-en">A1 · daily actives</span></td><td>10,000,000</td><td><span class="lang-zh">本章吞吐量都由教学假设推导，不是公开的生产数据</span> <span class="lang-en">All rates are teaching calculations, not production statistics</span></td></tr><tr><td><span class="lang-zh">A2 · 每日动作</span> <span class="lang-en">A2 · daily actions</span></td><td><span class="lang-zh">每人每天发评论 2 次、点赞 10 次、请求列表 15 次</span> <span class="lang-en">2 comments, 10 likes, 15 list requests per user</span></td><td><span class="lang-zh">列表请求包括翻页和展开回复；每取一页，都计为一次读取量有上界的查询请求</span> <span class="lang-en">List requests include paging and expansion; one page is one bounded query request</span></td></tr><tr><td><span class="lang-zh">A3 · 峰值</span> <span class="lang-en">A3 · peak</span></td><td>average × 5</td><td><span class="lang-zh">分别估算发评论、点赞和列表读取，不能混用同一个 QPS</span> <span class="lang-en">Estimate comments, likes and lists separately</span></td></tr><tr><td><span class="lang-zh">A4 · 每页数量与回复预览</span> <span class="lang-en">A4 · pages and previews</span></td><td>N = 20, K = 3</td><td><span class="lang-zh">首屏最多返回 80 条正文；分页图中的每页 3 条仅用于演示</span> <span class="lang-en">At most 80 initial bodies; the pagination diagram uses 3 only for illustration</span></td></tr><tr><td><span class="lang-zh">A5 · 存储</span> <span class="lang-en">A5 · storage</span></td><td><span class="lang-zh">每条 0.5–1 KB，保存 365 天，共保留 3 份副本</span> <span class="lang-en">0.5–1 KB/row; 365 days; 3 copies</span></td><td><span class="lang-zh">按十进制字节计算，不含索引、点赞明细、日志和备份</span> <span class="lang-en">Decimal bytes; indexes, like membership, logs and backups excluded</span></td></tr><tr><td><span class="lang-zh">A6 · 热点</span> <span class="lang-en">A6 · hotspot</span></td><td><span class="lang-zh">单个帖子占列表峰值流量的 40%；其中一楼有 10 万条回复</span> <span class="lang-en">One post gets 40% of peak lists; one thread has 100,000 replies</span></td><td><span class="lang-zh">用来检查单键压力和首屏返回量的上界，不假定实际流量符合某个 Zipf 参数</span> <span class="lang-en">Test hot-key load and first-screen bounds; no claimed production Zipf parameter</span></td></tr><tr><td><span class="lang-zh">A7 · 缓存与回源</span> <span class="lang-en">A7 · cache and origin</span></td><td><span class="lang-zh">缓存命中率目标为 95%；全站页面回源总配额为 600 页/秒</span> <span class="lang-en">95% hit target; total origin-page quota 600/s</span></td><td><span class="lang-zh">600 页/秒是待压测的页面预算，包含每页有界索引探测的成本，未涵盖全部写事务</span> <span class="lang-en">600 is a budget to load-test with bounded probes per page, not all write transactions</span></td></tr><tr><td><span class="lang-zh">A8 · 点赞允许怎样丢失</span> <span class="lang-en">A8 · like durability</span></td><td><span class="lang-zh">允许丢失尚未入库的批次；正常情况下，每 10 秒把 1,000 个脏键的增量写入数据库</span> <span class="lang-en">Unflushed loss allowed; normally 1,000 dirty keys flushed every 10 s</span></td><td><span class="lang-zh">没有持久化明细就无法精确重建；要求接收后不丢失时，必须改变写入流程</span> <span class="lang-en">Exact rebuilding requires durable facts; lossless acceptance changes the path</span></td></tr><tr><td><span class="lang-zh">A9 · 审核</span> <span class="lang-en">A9 · moderation</span></td><td><span class="lang-zh">每条评论都入队；10 个审核进程（Worker）各处理 100 条/秒；峰值持续 600 秒</span> <span class="lang-en">Every comment queues; 10 workers at 100/s each; peak lasts 600 s</span></td><td><span class="lang-zh">用到达量与处理量的差估算积压；Worker 的处理能力同样是假设</span> <span class="lang-en">Compute backlog from the rate difference; worker capacity is assumed</span></td></tr><tr><td><span class="lang-zh">A10 · 目标</span> <span class="lang-en">A10 · targets</span></td><td><span class="lang-zh">读取 p99 ≤200 ms，接收确认 p99 ≤300 ms，正文撤回窗口 ≤5 s</span> <span class="lang-en">Read p99 ≤200 ms, acceptance p99 ≤300 ms, withdrawal ≤5 s</span></td><td><span class="lang-zh">撤回窗口受权威查询快照的有效期约束，并为时钟偏差预留安全余量</span> <span class="lang-en">Withdrawal uses authoritative snapshot expiry with clock-skew margin</span></td></tr></tbody></table></details><div class="bilingual"><div class="lang-zh"><p><strong>先分别计算三个峰值。</strong>按“1,000 万用户 × 每人每日动作次数 ÷ 86,400 × 5”计算，发评论为 1,157.41 次/秒，点赞为 5,787.04 次/秒，列表读取为 8,680.56 次/秒。如果单个热帖占列表流量的 40%，它每秒约收到 3,472.22 次列表请求。达到 95% 的缓存命中率目标时，全站约有 434.03 页/秒需要回源，低于 600 页/秒的预算，还余 165.97 页/秒。每页最多 20 次短索引探测的成本也要算在这份预算内。</p><p><strong>再估算存储量。</strong>每日新增 2,000 万条 × 0.5–1 KB = 10–20 GB，保存 365 天约为 3.65–7.30 TB，保留三份约为 10.95–21.90 TB。这些数字尚不含索引、点赞成员明细、日志和备份。计算日增存储时不乘峰值倍数。后面图中的 Primary 表示逻辑上的权威存储，并不意味着一台机器承载全部数据。</p></div><div class="lang-en"><p><strong>Three peaks:</strong> 10M × daily actions /86,400 ×5 gives 1,157.41 comments/s, 5,787.04 likes/s and 8,680.56 lists/s. A post with 40% receives 3,472.22 lists/s. At the 95% hit target, total origin is 434.03 pages/s, leaving 165.97 under the 600 budget. Twenty short index probes still belong in each page’s cost.</p><p><strong>Storage:</strong> 20M rows/day ×0.5–1 KB gives 10–20 GB/day, 3.65–7.30 TB/year, or 10.95–21.90 TB with three copies, before indexes, membership, logs and backups. Peak factor does not multiply daily bytes. Primary denotes logical authority, not one machine holding everything.</p></div></div></section>
-<section><h2><span class="lang-zh">16.1 · 读写主线：正文和可见性以权威库为准</span><span class="lang-en">16.1 · Main path: authority owns bodies</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">16.1 · 读写主线：正文和可见性以权威库为准</span><span class="lang-en">16.1 · Main path: authority owns bodies</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">读请求怎样回到客户端？</span><span class="lang-en">How does a public read return?</span></p>
         <div class="plot">
-          <svg viewBox="0 0 611 556" class="board" style="--drawing-width:611" role="img" aria-labelledby="d1s1t d1s1d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s1t d1s1d">
             <title id="d1s1t">读请求怎样回到客户端？ / How does a public read return?</title>
             <desc id="d1s1d">入口鉴权并限流，将读请求交给评论服务；响应经同一入口返回。 Edge authenticates and rate-limits the read; the service returns its public response through Edge.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d1s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d1s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d1s1.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch16/d1s1.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <path d="M621 90 V150 H372 V90 M342 90 V150 H93 V90" class="route" stroke-dasharray="6 4"/>
+            <path d="M367 97 l5 -7 5 7 M88 97 l5 -7 5 7" class="route"/>
+            <text x="496" y="136" class="key" text-anchor="middle">200 · public page</text>
+            <text x="217" y="136" class="key" text-anchor="middle">200</text>
+            <rect x="25" y="183" width="664" height="163" rx="8" class="sheet"/>
+            <path d="M25 237 H689 M25 291 H689 M206 183 V346" class="rule"/>
+            <text x="45" y="216" class="key">Edge</text>
+            <text x="45" y="270" class="key">Comment API</text>
+            <text x="45" y="325" class="failure"><tspan class="lang-zh">无法安全完成</tspan> <tspan class="lang-en">Unsafe</tspan></text>
+            <text x="226" y="216"><tspan class="lang-zh">认证、限流</tspan> <tspan class="lang-en">Token + quota</tspan></text>
+            <text x="669" y="216" class="failure" text-anchor="end">429 · quota</text>
+            <text x="226" y="270"><tspan class="lang-zh">命中也检查帖子权限</tspan> <tspan class="lang-en">Authorize even on hits</tspan></text>
+            <text x="226" y="325"><tspan class="lang-zh">各跳设截止时间</tspan> <tspan class="lang-en">Deadlines per hop</tspan></text>
+            <text x="669" y="325" class="failure" text-anchor="end">503</text>
+            <text x="25" y="389" class="key"><tspan class="lang-zh">A10 · 目标</tspan> <tspan class="lang-en">Targets</tspan></text>
+            <text x="689" y="389" class="value" text-anchor="end">p99</text>
+            <path d="M25 404 H689 M241 423 V487 M471 423 V487" class="rule"/>
+            <g class="paired field">
+              <text x="131" y="443" class="lang-zh">列表读取</text>
+              <text x="131" y="443" class="lang-en">Public read</text>
+            </g>
+            <g class="paired field">
+              <text x="357" y="443" class="lang-zh">发评接收</text>
+              <text x="357" y="443" class="lang-en">Acceptance</text>
+            </g>
+            <g class="paired field">
+              <text x="583" y="443" class="lang-zh">审核</text>
+              <text x="583" y="443" class="lang-en">Moderation</text>
+            </g>
+            <text x="131" y="483" class="result focus-text" text-anchor="middle">≤ 200 ms</text>
+            <text x="357" y="483" class="result" text-anchor="middle">≤ 300 ms</text>
+            <text x="583" y="483" class="result key" text-anchor="middle">Async</text>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">实线表示请求，铜色虚线表示回程。先沿请求走一个完整来回：客户端经 Edge 访问 Comment API，结果再经 Edge 返回。Edge 负责鉴权和入口限流，审核在之后异步执行。读取 200 ms、接收确认 300 ms 都是 A10 设定的目标。</span> <span class="lang-en">Solid lines carry requests; dashed copper lines carry replies. Complete request and return first. Edge handles authentication and limits. A10 targets reads at 200 ms and acceptance at 300 ms; moderation runs later.</span></figcaption>
+        <figcaption><span class="lang-zh">实线表示请求，虚线表示回程。先沿请求走一个完整来回：客户端经 Edge 访问 Comment API，结果再经 Edge 返回。Edge 负责鉴权和入口限流，审核在之后异步执行。读取 200 ms、接收确认 300 ms 都是 A10 设定的目标。</span> <span class="lang-en">Solid lines carry requests; dashed lines carry replies. Complete request and return first. Edge handles authentication and limits. A10 targets reads at 200 ms and acceptance at 300 ms; moderation runs later.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">提交成功才确认接收</span><span class="lang-en">Commit before acknowledging</span></p>
         <div class="plot">
-          <svg viewBox="0 0 856 762" class="board" style="--drawing-width:856" role="img" aria-labelledby="d1s2t d1s2d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s2t d1s2d">
             <title id="d1s2t">提交成功才确认接收 / Commit before acknowledging</title>
             <desc id="d1s2d">主库把待审正文、请求回执和审核 outbox 一起提交；202 沿评论服务和入口返回，不表示已公开。 Primary commits the pending body, receipt and moderation outbox together before a 202 travels back through the API and Edge.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d1s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d1s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d1s2.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch16/d1s2.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <text x="533" y="117" class="key" text-anchor="middle">20M / day</text>
+            <text x="533" y="150" class="field" text-anchor="middle">÷ 86,400 × 5</text>
+            <text x="533" y="183" class="key" text-anchor="middle">≈ 1,157/s</text>
+            <rect x="106" y="214" width="150" height="145" rx="8" class="record" stroke-dasharray="6 4"/>
+            <text x="181" y="244" class="key" text-anchor="middle">1 TX</text>
+            <text x="181" y="275" text-anchor="middle">pending body</text>
+            <text x="181" y="306" text-anchor="middle">+ receipt</text>
+            <text x="181" y="337" text-anchor="middle">+ outbox</text>
+            <text x="533" y="414" class="focus-text" text-anchor="middle">202 pending</text>
+            <g class="paired field">
+              <text x="533" y="457" class="lang-zh">公众不可见</text>
+              <text x="533" y="457" class="lang-en">Not public</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">每日 2,000 万次发评 ÷ 86,400 × 5，得到峰值约 1,157 次/秒。正文提交后，接口可以确认已接收，评论仍处于待审状态；第五组图会继续展开审核与投递流程。</span> <span class="lang-en">20 million comments/day ÷ 86,400 × 5 ≈ 1,157/s. A committed pending row can be accepted; deck 5 expands delivery and moderation.</span></figcaption>
@@ -76,11 +127,39 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">一页最多读多少正文？</span><span class="lang-en">Keep the page bounded</span></p>
         <div class="plot">
-          <svg viewBox="0 0 642 346" class="board" style="--drawing-width:642" role="img" aria-labelledby="d1s3t d1s3d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s3t d1s3d">
             <title id="d1s3t">一页最多读多少正文？ / Keep the page bounded</title>
             <desc id="d1s3d">每行是一楼的首屏样例：A 楼有 3 条可见预览，B 楼只有 1 条。一次索引查询最多取 20 楼、每楼 3 条可见回复，最多 80 条正文，经 API 和 Edge 返回。 Each row is one root: A has three visible previews, B only one. One indexed query returns up to 20 roots and 3 visible replies per root, at most 80 bodies via the API and Edge.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d1s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d1s3.dracula.svg" width="100%" height="100%"/>
+            <text x="25" y="44" class="key"><tspan class="lang-zh">一次索引查询</tspan> <tspan class="lang-en">One indexed query</tspan></text>
+            <text x="689" y="44" class="value" text-anchor="end">N = 20  ·  K = 3</text>
+            <path d="M25 64 H689" class="rule"/>
+            <text x="99" y="100" class="field" text-anchor="middle"><tspan class="lang-zh">一级楼</tspan> <tspan class="lang-en">Root</tspan></text>
+            <text x="440" y="100" class="field" text-anchor="middle"><tspan class="lang-zh">每楼最多三条可见预览</tspan> <tspan class="lang-en">Up to three visible previews per root</tspan></text>
+            <rect x="25" y="120" width="148" height="56" rx="8" class="record"/>
+            <text x="99" y="154" class="key" text-anchor="middle">Root A</text>
+            <rect x="201" y="120" width="152" height="56" rx="8" class="sheet"/>
+            <text x="277" y="154" text-anchor="middle">Reply 1</text>
+            <rect x="369" y="120" width="152" height="56" rx="8" class="sheet"/>
+            <text x="445" y="154" text-anchor="middle">Reply 2</text>
+            <rect x="537" y="120" width="152" height="56" rx="8" class="sheet"/>
+            <text x="613" y="154" text-anchor="middle">Reply 3</text>
+            <rect x="25" y="196" width="148" height="56" rx="8" class="record"/>
+            <text x="99" y="230" class="key" text-anchor="middle">Root B</text>
+            <rect x="201" y="196" width="152" height="56" rx="8" class="sheet"/>
+            <text x="277" y="230" text-anchor="middle">Reply 1</text>
+            <rect x="369" y="196" width="152" height="56" rx="8" class="sheet" stroke-dasharray="5 4"/>
+            <text x="445" y="230" class="field" text-anchor="middle"><tspan class="lang-zh">空</tspan> <tspan class="lang-en">Empty</tspan></text>
+            <rect x="537" y="196" width="152" height="56" rx="8" class="sheet" stroke-dasharray="5 4"/>
+            <text x="613" y="230" class="field" text-anchor="middle"><tspan class="lang-zh">空</tspan> <tspan class="lang-en">Empty</tspan></text>
+            <g class="paired field">
+              <text x="357" y="293" class="lang-zh">B 只取一条，空位不补给 A</text>
+              <text x="357" y="293" class="lang-en">B has one reply. Its two spare slots cannot go to A.</text>
+            </g>
+            <rect x="25" y="330" width="664" height="65" rx="8" class="anchor"/>
+            <text x="45" y="370" class="key"><tspan class="lang-zh">正文上限</tspan> <tspan class="lang-en">Max bodies</tspan></text>
+            <text x="669" y="371" class="result focus-text" text-anchor="end">20 + 20 × 3 = 80</text>
+            <image class="paper" href="../assets/diagrams/ch16/d1s3.parchment.svg" x="0" y="402" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch16/d1s3.dracula.svg" x="0" y="402" width="714" height="106"/>
           </svg>
         </div>
         <figcaption><span class="lang-zh">每行是一楼。A 有 3 条可见回复，B 只有 1 条，空位不补。一次索引查询最多取 20 楼，每楼预览 3 条，因此经 API、Edge 返回的 200 页面最多有 20 + 20 × 3 = 80 条正文，不随最热楼的后代数增长。</span> <span class="lang-en">Each row is one root. A has three visible replies; B has one and leaves two slots empty. One indexed query reads up to 20 roots and 3 previews each, so the 200 page returned via the API and Edge carries at most 20 + 20 × 3 = 80 bodies, however large the hottest thread grows.</span></figcaption>
@@ -88,11 +167,36 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">列表缓存接在哪里？</span><span class="lang-en">Add look-aside cache</span></p>
         <div class="plot">
-          <svg viewBox="0 0 1459 244" class="board" style="--drawing-width:1459" role="img" aria-labelledby="d1s4t d1s4d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s4t d1s4d">
             <title id="d1s4t">列表缓存接在哪里？ / Add look-aside cache</title>
             <desc id="d1s4d">请求经入口到评论服务。服务查询旁路缓存；未命中由服务查主库，缓存不是转发器。 Client reaches the API via Edge. The API looks up the cache and, on a miss, reads Primary itself.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d1s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d1s4.dracula.svg" width="100%" height="100%"/>
+            <text x="25" y="40" class="key">Client</text>
+            <path d="M84 34 H204 m-7 -5 l7 5 -7 5 M271 34 H357 V89 m-5 -7 l5 7 5 -7" class="route"/>
+            <text x="144" y="24" class="field" text-anchor="middle">GET</text>
+            <text x="238" y="40" class="key" text-anchor="middle">Edge</text>
+            <text x="380" y="55" class="field"><tspan class="lang-zh">鉴权后转发</tspan> <tspan class="lang-en">Authorized read</tspan></text>
+            <image class="paper" href="../assets/diagrams/ch16/d1s4.parchment.svg" x="0" y="65" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch16/d1s4.dracula.svg" x="0" y="65" width="714" height="106"/>
+            <path d="M99 147 V211 H342 V147" class="route" stroke-dasharray="6 4"/>
+            <path d="M337 154 l5 -7 5 7" class="route"/>
+            <text x="220" y="195" class="key" text-anchor="middle"><tspan class="lang-zh">命中或缺页</tspan> <tspan class="lang-en">Hit or miss</tspan></text>
+            <g class="paired field">
+              <text x="531" y="196" class="lang-zh">只在未命中且获准时查库</text>
+              <text x="531" y="196" class="lang-en">Only an admitted miss reads Primary</text>
+            </g>
+            <path d="M25 250 H689" class="rule"/>
+            <text x="25" y="292" class="key"><tspan class="lang-zh">列表峰值</tspan> <tspan class="lang-en">Peak lists</tspan></text>
+            <text x="689" y="292" class="value" text-anchor="end">≈ 8,681/s</text>
+            <rect x="37" y="318" width="640" height="32" rx="5" class="record"/>
+            <rect x="645" y="318" width="32" height="32" rx="5" class="anchor"/>
+            <text x="341" y="340" class="key" text-anchor="middle"><tspan class="lang-zh">命中目标</tspan> <tspan class="lang-en">Hit target</tspan> 95%</text>
+            <path d="M661 351 V372 H618" class="route"/>
+            <text x="607" y="378" class="focus-text" text-anchor="end">5% · miss</text>
+            <g class="paired field">
+              <text x="357" y="417" class="lang-zh">由 API 直接回源，缓存不转发请求</text>
+              <text x="357" y="417" class="lang-en">The API reads Primary. The cache never forwards a request.</text>
+            </g>
+            <text x="357" y="476" class="result focus-text" text-anchor="middle">8,681 × 0.05 ≈ 434 pages/s</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">列表峰值约为 8,681 次/秒。如果缓存命中率达到 95%，回源约为 8,681 × 0.05 ≈ 434 次/秒。列表缓存（List cache）放在旁路，缓存未命中后，由 API 查询数据库。</span> <span class="lang-en">At about 8,681 peak list reads/s and a 95% hit target, origin gets 8,681 × 0.05 ≈ 434/s. Cache is look-aside: the API queries Primary on misses.</span></figcaption>
@@ -100,32 +204,83 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">回填不能改变权威来源</span><span class="lang-en">Fill from the API, preserve authority</span></p>
         <div class="plot">
-          <svg viewBox="0 0 672 659" class="board" style="--drawing-width:672" role="img" aria-labelledby="d1s5t d1s5d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d1s5t d1s5d">
             <title id="d1s5t">回填不能改变权威来源 / Fill from the API, preserve authority</title>
             <desc id="d1s5d">评论服务在缓存未命中并获准回源后读取主库，再按代际和原截止时间回填。主库仍决定可见正文。 On an admitted miss, the API reads Primary and conditionally fills the slice with its original deadline. The cache never owns body visibility.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d1s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d1s5.dracula.svg" width="100%" height="100%"/>
+            <text x="25" y="40" class="key">Client</text>
+            <path d="M84 34 H204 m-7 -5 l7 5 -7 5 M271 34 H357 V89 m-5 -7 l5 7 5 -7" class="route"/>
+            <text x="144" y="24" class="field" text-anchor="middle">GET</text>
+            <text x="238" y="40" class="key" text-anchor="middle">Edge</text>
+            <text x="380" y="55" class="field"><tspan class="lang-zh">鉴权后转发</tspan> <tspan class="lang-en">Authorized read</tspan></text>
+            <image class="paper" href="../assets/diagrams/ch16/d1s5.parchment.svg" x="0" y="65" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch16/d1s5.dracula.svg" x="0" y="65" width="714" height="106"/>
+            <path d="M99 147 V202 H342 V147 M621 147 V202 H372 V147" class="route" stroke-dasharray="6 4"/>
+            <path d="M337 154 l5 -7 5 7 M367 154 l5 -7 5 7" class="route"/>
+            <text x="220" y="189" class="field" text-anchor="middle">2. Miss</text>
+            <text x="497" y="189" class="key" text-anchor="middle">4. Public page</text>
+            <path d="M357 147 V266 H58 V147 m-5 7 l5 -7 5 7" class="trace"/>
+            <text x="208" y="250" class="focus-text" text-anchor="middle">5. Fenced fill</text>
+            <g class="paired key">
+              <text x="528" y="258" class="lang-zh">正文与可见性取自主库</text>
+              <text x="528" y="258" class="lang-en">Primary owns body and visibility</text>
+            </g>
+            <rect x="25" y="303" width="664" height="118" rx="10" class="record" stroke-dasharray="6 4"/>
+            <path d="M45 362 H669" class="rule"/>
+            <text x="44" y="339" class="value">token = current</text>
+            <text x="670" y="339" class="key" text-anchor="end"><tspan class="lang-zh">同代才原子写入</tspan> <tspan class="lang-en">Atomic check + write</tspan></text>
+            <text x="44" y="399" class="value">not_after</text>
+            <text x="670" y="399" class="key" text-anchor="end"><tspan class="lang-zh">沿用原截止时间</tspan> <tspan class="lang-en">Keep original deadline</tspan></text>
+            <text x="357" y="476" class="result focus-text" text-anchor="middle">434 &lt; 600 pages/s</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">完整主线中，约 434 页/秒的回源量低于假设的 600 页/秒预算，因此方案保留缓存。正文和可见性仍以 Primary 为准；API 回填缓存时携带版本与有效期，缓存不能代替权威库。</span> <span class="lang-en">Complete main path: 434 is below A7’s 600 origin pages/s budget, so cache stays. Primary owns bodies and visibility; fills carry a version and expiry.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>Edge 校验身份令牌，并检查入口配额；Comment API 继续检查用户能否访问该帖子，以及正文长度和回复目标是否合法。每一跳都设置截止时间：入口配额不足时返回 429，无法安全完成请求时返回 503。<strong>202 pending 只表示正文、请求回执和审核 outbox 已提交</strong>，不表示评论已经公开。如果提交超时，结果仍然未知；客户端应使用原来的请求键和完整操作意图重试，找回同一个 comment_id。</p><p>读取时，API 先查旁路的 List cache：命中就处理返回，未命中则查询 Primary，再回填缓存。正文切片的缓存键包含帖子、一级或楼内范围、排序方式、游标、页大小和格式版本；即使命中，也要检查用户权限。作者的待审正文、拒绝原因和当前用户是否已赞，都不能进入共享缓存。点赞计数另行批量补齐，避免每次点赞都重建整个评论列表。</p></div><div class="lang-en"><p>Edge validates tokens and entry quotas; API authorizes the post and validates length and parent. Bound every hop. 429 means entry quota; 503 means safe completion is unavailable. <strong>202 pending means body, receipt and moderation outbox committed</strong>, not public visibility. A commit timeout is unknown: replay the original key and intent to recover the same comment_id.</p><p>List cache is look-aside: API returns hits and queries Primary on misses. Body-slice keys bind post, root scope, order, cursor, page size and format version. Authorize even hits. Private pending bodies, rejection reasons and caller like membership never enter shared pages. Hydrate counts separately instead of invalidating a whole page for each like.</p></div></div></section>
-<section><h2><span class="lang-zh">16.2 · 保存真实回复关系，每楼单独限制读取量</span><span class="lang-en">16.2 · Real parentage, independent thread limits</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">16.2 · 保存真实回复关系，每楼单独限制读取量</span><span class="lang-en">16.2 · Real parentage, independent thread limits</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">一行只记直接父节点</span><span class="lang-en">Store a parent, not a copied subtree</span></p>
         <div class="plot">
-          <svg viewBox="0 0 308 218" class="board thread-map" style="--drawing-width:308" role="img" aria-labelledby="d2s1t d2s1d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s1t d2s1d">
             <title id="d2s1t">一行只记直接父节点 / Store a parent, not a copied subtree</title>
             <desc id="d2s1d">树线表示父子关系，不是网络调用。100 是一级楼；101、102 的 parent_id 都是 100。 The tree lines indicate parentage, not network calls. Root 100 has no parent; both 101 and 102 name 100 as parent.</desc>
-            <text x="20" y="32" class="heading">存储关系 / Stored links</text>
-            <path d="M44 85 V176 H75" class="link"/>
-            <path d="M44 122 H75" class="link"/>
-            <rect x="20" y="48" width="190" height="39" rx="7" class="record"/>
-            <text x="115" y="74" class="on-record" text-anchor="middle">100 · parent NULL</text>
-            <rect x="75" y="102" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="128" class="on-record" text-anchor="middle">101 · parent 100</text>
-            <rect x="75" y="156" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="182" class="on-record" text-anchor="middle">102 · parent 100</text>
+            <text x="25" y="43" class="result"><tspan class="lang-zh">存储关系</tspan> <tspan class="lang-en">Stored links</tspan></text>
+            <path d="M25 61 H689 M341 80 V333" class="rule"/>
+            <path d="M47 129 V308 H69 M47 172 H69" class="route"/>
+            <rect x="25" y="79" width="200" height="50" rx="8" class="record"/>
+            <text x="40" y="110" class="value key">100</text>
+            <text x="210" y="110" text-anchor="end">parent NULL</text>
+            <rect x="69" y="147" width="200" height="50" rx="8" class="record"/>
+            <text x="84" y="178" class="value key">101</text>
+            <text x="254" y="178" text-anchor="end">parent 100</text>
+            <text x="168" y="262" class="focus-text" text-anchor="middle">INSERT</text>
+            <rect x="69" y="283" width="200" height="50" rx="8" class="anchor"/>
+            <text x="84" y="314" class="value focus-text">102</text>
+            <text x="254" y="314" text-anchor="end">parent 100</text>
+            <text x="370" y="43" class="result"><tspan class="lang-zh">评论行</tspan> <tspan class="lang-en">Comment rows</tspan></text>
+            <rect x="365" y="79" width="324" height="254" rx="8" class="sheet"/>
+            <path d="M365 132 H689 M448 79 V333 M569 79 V333" class="rule"/>
+            <text x="406" y="111" class="field" text-anchor="middle">id</text>
+            <text x="509" y="111" class="field" text-anchor="middle">parent_id</text>
+            <text x="629" y="111" class="field" text-anchor="middle">root_id</text>
+            <text x="406" y="166" class="value" text-anchor="middle">100</text>
+            <text x="509" y="166" class="value" text-anchor="middle">NULL</text>
+            <text x="629" y="166" class="value key" text-anchor="middle">100</text>
+            <text x="406" y="233" class="value" text-anchor="middle">101</text>
+            <text x="509" y="233" class="value" text-anchor="middle">100</text>
+            <text x="629" y="233" class="value key" text-anchor="middle">100</text>
+            <rect x="372" y="273" width="310" height="44" rx="6" class="anchor"/>
+            <text x="406" y="300" class="value focus-text" text-anchor="middle">102</text>
+            <text x="509" y="300" class="value focus-text" text-anchor="middle">100</text>
+            <text x="629" y="300" class="value key" text-anchor="middle">100</text>
+            <path d="M25 360 H689" class="rule"/>
+            <g class="paired focus-text">
+              <text x="357" y="399" class="lang-zh">新增 102：只插一行，不改写后代</text>
+              <text x="357" y="399" class="lang-en">Insert one row for 102. No descendant rewrite.</text>
+            </g>
+            <g class="paired field">
+              <text x="357" y="459" class="lang-zh">树线表示直接父子关系；维护索引仍有成本</text>
+              <text x="357" y="459" class="lang-en">Lines link parent and child. Index maintenance still costs work.</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">树线连接父子记录，不表示请求。系统用 parent_id 保存一条评论直接回复谁。插入回复时只新增一行，不必重写全部后代；不过，维护数据库索引仍有成本，不能因此把整次写入笼统称为 O(1)。</span> <span class="lang-en">Tree lines connect records, not network participants. parent_id stores the direct parent. Insertion adds a row without rewriting descendants; index maintenance still costs work, so database insertion is not simply O(1).</span></figcaption>
@@ -133,22 +288,53 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">直接父节点不一定是一级楼</span><span class="lang-en">A nested reply keeps its real parent</span></p>
         <div class="plot">
-          <svg viewBox="0 0 336 304" class="board thread-map" style="--drawing-width:336" role="img" aria-labelledby="d2s2t d2s2d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s2t d2s2d">
             <title id="d2s2t">直接父节点不一定是一级楼 / A nested reply keeps its real parent</title>
             <desc id="d2s2d">103 的 parent_id 是 101；101、102、103 均归在 root_id=100 的楼内。 Reply 103 names 101 as its immediate parent. All three replies share root_id 100.</desc>
-            <text x="20" y="32" class="heading">存储关系 / Stored links</text>
-            <path d="M44 85 V230 H75" class="link"/>
-            <path d="M44 122 H75" class="link"/>
-            <rect x="20" y="48" width="190" height="39" rx="7" class="record"/>
-            <text x="115" y="74" class="on-record" text-anchor="middle">100 · parent NULL</text>
-            <rect x="75" y="102" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="128" class="on-record" text-anchor="middle">101 · parent 100</text>
-            <rect x="75" y="210" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="236" class="on-record" text-anchor="middle">102 · parent 100</text>
-            <path d="M102 141 V176 H130" class="link"/>
-            <rect x="130" y="156" width="190" height="39" rx="7" class="record"/>
-            <text x="225" y="182" class="on-record" text-anchor="middle">103 · parent 101</text>
-            <text x="20" y="278" class="small">101, 102, 103 · root_id = 100</text>
+            <text x="25" y="43" class="result"><tspan class="lang-zh">存储关系</tspan> <tspan class="lang-en">Stored links</tspan></text>
+            <path d="M25 61 H689 M341 80 V333" class="rule"/>
+            <path d="M47 129 V308 H69 M47 172 H69" class="route"/>
+            <path d="M91 197 V240 H113" class="trace"/>
+            <rect x="25" y="79" width="200" height="50" rx="8" class="record"/>
+            <text x="40" y="110" class="value key">100</text>
+            <text x="210" y="110" text-anchor="end">parent NULL</text>
+            <rect x="69" y="147" width="200" height="50" rx="8" class="record"/>
+            <text x="84" y="178" class="value key">101</text>
+            <text x="254" y="178" text-anchor="end">parent 100</text>
+            <rect x="113" y="215" width="200" height="50" rx="8" class="anchor"/>
+            <text x="128" y="246" class="value focus-text">103</text>
+            <text x="298" y="246" text-anchor="end">parent 101</text>
+            <rect x="69" y="283" width="200" height="50" rx="8" class="record"/>
+            <text x="84" y="314" class="value key">102</text>
+            <text x="254" y="314" text-anchor="end">parent 100</text>
+            <text x="370" y="43" class="result"><tspan class="lang-zh">评论行</tspan> <tspan class="lang-en">Comment rows</tspan></text>
+            <rect x="365" y="79" width="324" height="254" rx="8" class="sheet"/>
+            <path d="M365 132 H689 M448 79 V333 M569 79 V333" class="rule"/>
+            <text x="406" y="111" class="field" text-anchor="middle">id</text>
+            <text x="509" y="111" class="field" text-anchor="middle">parent_id</text>
+            <text x="629" y="111" class="field" text-anchor="middle">root_id</text>
+            <text x="406" y="164" class="value" text-anchor="middle">100</text>
+            <text x="509" y="164" class="value" text-anchor="middle">NULL</text>
+            <text x="629" y="164" class="value key" text-anchor="middle">100</text>
+            <text x="406" y="211" class="value" text-anchor="middle">101</text>
+            <text x="509" y="211" class="value" text-anchor="middle">100</text>
+            <text x="629" y="211" class="value key" text-anchor="middle">100</text>
+            <rect x="372" y="231" width="310" height="44" rx="6" class="anchor"/>
+            <text x="406" y="258" class="value focus-text" text-anchor="middle">103</text>
+            <text x="509" y="258" class="value focus-text" text-anchor="middle">101</text>
+            <text x="629" y="258" class="value key" text-anchor="middle">100</text>
+            <text x="406" y="305" class="value" text-anchor="middle">102</text>
+            <text x="509" y="305" class="value" text-anchor="middle">100</text>
+            <text x="629" y="305" class="value key" text-anchor="middle">100</text>
+            <path d="M25 360 H689" class="rule"/>
+            <g class="paired focus-text">
+              <text x="357" y="399" class="lang-zh">103 回复 101，从父行继承 root_id = 100</text>
+              <text x="357" y="399" class="lang-en">103 replies to 101 and inherits root_id = 100 from that row.</text>
+            </g>
+            <g class="paired field">
+              <text x="357" y="459" class="lang-zh">同帖、父评论可见、楼曾公开；按 root_id 走索引</text>
+              <text x="357" y="459" class="lang-en">Same post, visible parent, previously public root. Seek by root_id.</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">评论 103 回复的是 101，parent_id 保留这条直接关系；它同时记录 root_id=100。查询同楼回复时，可以按 root_id 访问一段索引，不必先递归向上寻找一级楼。</span> <span class="lang-en">103 replies to 101. parent_id preserves that relationship; root_id=100 supports an indexed thread page without first traversing ancestors.</span></figcaption>
@@ -156,36 +342,49 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">两级界面保留回复对象</span><span class="lang-en">Flatten the displayed depth</span></p>
         <div class="plot">
-          <svg viewBox="0 0 628 304" class="board thread-map" style="--drawing-width:628" role="img" aria-labelledby="d2s3t d2s3d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s3t d2s3d">
             <title id="d2s3t">两级界面保留回复对象 / Flatten the displayed depth</title>
             <desc id="d2s3d">左侧的 103 是 101 的子节点；右侧把所有回复显示在一级楼之下，103 注明回复 @101。 The storage tree keeps 103 under 101. The view gives all replies the same indentation and labels 103 as a reply to @101.</desc>
-            <text x="20" y="32" class="heading">存储关系 / Stored links</text>
-            <path d="M44 85 V230 H75" class="link"/>
-            <path d="M44 122 H75" class="link"/>
-            <rect x="20" y="48" width="190" height="39" rx="7" class="record"/>
-            <text x="115" y="74" class="on-record" text-anchor="middle">100 · parent NULL</text>
-            <rect x="75" y="102" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="128" class="on-record" text-anchor="middle">101 · parent 100</text>
-            <rect x="75" y="210" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="236" class="on-record" text-anchor="middle">102 · parent 100</text>
-            <path d="M102 141 V176 H130" class="link"/>
-            <rect x="130" y="156" width="190" height="39" rx="7" class="record"/>
-            <text x="225" y="182" class="on-record" text-anchor="middle">103 · parent 101</text>
-            <text x="20" y="278" class="small">101, 102, 103 · root_id = 100</text>
-            <text x="374" y="32" class="heading">两级展示 / Two levels</text>
-            <rect x="374" y="48" width="224" height="39" rx="7" class="view-cell"/>
-            <text x="388" y="74" class="label">100 · 一级楼 / Root</text>
-            <path d="M392 87 V230 H413" class="link"/>
-            <path d="M392 122 H413" class="link"/>
-            <rect x="413" y="102" width="192" height="39" rx="7" class="view-cell"/>
-            <text x="429" y="128" class="label">101</text>
-            <path d="M392 176 H413" class="link"/>
-            <rect x="413" y="156" width="192" height="39" rx="7" class="view-cell"/>
-            <text x="429" y="182" class="label">103 · 回复 @101</text>
-            <path d="M392 230 H413" class="link"/>
-            <rect x="413" y="210" width="192" height="39" rx="7" class="view-cell"/>
-            <text x="429" y="236" class="label">102</text>
-            <text x="374" y="278" class="small">同级回复 / Flat replies</text>
+            <text x="25" y="43" class="result"><tspan class="lang-zh">存储关系</tspan> <tspan class="lang-en">Stored links</tspan></text>
+            <path d="M25 61 H689 M341 80 V333" class="rule"/>
+            <path d="M47 129 V308 H69 M47 172 H69" class="route"/>
+            <path d="M91 197 V240 H113" class="trace"/>
+            <rect x="25" y="79" width="200" height="50" rx="8" class="record"/>
+            <text x="40" y="110" class="value key">100</text>
+            <text x="210" y="110" text-anchor="end">parent NULL</text>
+            <rect x="69" y="147" width="200" height="50" rx="8" class="record"/>
+            <text x="84" y="178" class="value key">101</text>
+            <text x="254" y="178" text-anchor="end">parent 100</text>
+            <rect x="113" y="215" width="200" height="50" rx="8" class="anchor"/>
+            <text x="128" y="246" class="value focus-text">103</text>
+            <text x="298" y="246" text-anchor="end">parent 101</text>
+            <rect x="69" y="283" width="200" height="50" rx="8" class="record"/>
+            <text x="84" y="314" class="value key">102</text>
+            <text x="254" y="314" text-anchor="end">parent 100</text>
+            <text x="370" y="43" class="result"><tspan class="lang-zh">两级展示</tspan> <tspan class="lang-en">Two levels</tspan></text>
+            <rect x="370" y="79" width="319" height="50" rx="8" class="record"/>
+            <text x="388" y="110" class="key">100 · <tspan class="lang-zh">一级楼</tspan> <tspan class="lang-en">Root</tspan></text>
+            <text x="670" y="110" class="value" text-anchor="end">root_id = 100</text>
+            <path d="M391 129 V308 H411 M391 172 H411 M391 240 H411" class="route"/>
+            <rect x="411" y="147" width="278" height="50" rx="8" class="anchor"/>
+            <text x="428" y="178" class="value focus-text">103</text>
+            <text x="489" y="178" class="focus-text"><tspan class="lang-zh">回复</tspan> <tspan class="lang-en">to</tspan> @101</text>
+            <text x="670" y="178" class="field" text-anchor="end">t₃</text>
+            <rect x="411" y="215" width="278" height="50" rx="8" class="sheet"/>
+            <text x="428" y="246" class="value">102</text>
+            <text x="489" y="246"><tspan class="lang-zh">回复</tspan> <tspan class="lang-en">to</tspan> @100</text>
+            <text x="670" y="246" class="field" text-anchor="end">t₂</text>
+            <rect x="411" y="283" width="278" height="50" rx="8" class="sheet"/>
+            <text x="428" y="314" class="value">101</text>
+            <text x="489" y="314"><tspan class="lang-zh">回复</tspan> <tspan class="lang-en">to</tspan> @100</text>
+            <text x="670" y="314" class="field" text-anchor="end">t₁</text>
+            <path d="M25 360 H689" class="rule"/>
+            <text x="25" y="398" class="value key">root_id = 100</text>
+            <text x="689" y="398" class="field" text-anchor="end">t₃ &gt; t₂ &gt; t₁  ·  <tspan class="lang-zh">同级回复</tspan> <tspan class="lang-en">Flat replies</tspan></text>
+            <g class="paired field">
+              <text x="357" y="453" class="lang-zh">若 101 隐藏，103 中的“回复 @101”改为占位，不显示 101 的作者、正文或引文</text>
+              <text x="357" y="453" class="lang-en">If 101 is hidden, mask @101 on 103; omit 101’s author, body and quote.</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">只展示两级是本章的产品选择，并不限制存储中的回复深度。界面把 103 显示为“回复 @101”，既交代它在回复谁，也让首屏保持两级展示。</span> <span class="lang-en">Two-level display is a product assumption, not a storage limit. Reply 103 names @101 while retaining its real relation and keeping initial rendering shallow.</span></figcaption>
@@ -193,39 +392,51 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">每楼各取三条，不是全局六十条</span><span class="lang-en">Bound each root separately</span></p>
         <div class="plot">
-          <svg viewBox="0 0 628 384" class="board thread-map" style="--drawing-width:628" role="img" aria-labelledby="d2s4t d2s4d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s4t d2s4d">
             <title id="d2s4t">每楼各取三条，不是全局六十条 / Bound each root separately</title>
             <desc id="d2s4d">一趟 SQL 可执行最多 20 次楼内索引探测，每次只取 3 条回复；不能让热楼独占 60 个名额。 One SQL round trip can execute up to twenty per-root probes. Each has its own LIMIT 3, not a shared LIMIT 60.</desc>
-            <text x="20" y="32" class="heading">存储关系 / Stored links</text>
-            <path d="M44 85 V230 H75" class="link"/>
-            <path d="M44 122 H75" class="link"/>
-            <rect x="20" y="48" width="190" height="39" rx="7" class="record"/>
-            <text x="115" y="74" class="on-record" text-anchor="middle">100 · parent NULL</text>
-            <rect x="75" y="102" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="128" class="on-record" text-anchor="middle">101 · parent 100</text>
-            <rect x="75" y="210" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="236" class="on-record" text-anchor="middle">102 · parent 100</text>
-            <path d="M102 141 V176 H130" class="link"/>
-            <rect x="130" y="156" width="190" height="39" rx="7" class="record"/>
-            <text x="225" y="182" class="on-record" text-anchor="middle">103 · parent 101</text>
-            <text x="20" y="278" class="small">101, 102, 103 · root_id = 100</text>
-            <text x="374" y="32" class="heading">两级展示 / Two levels</text>
-            <rect x="374" y="48" width="224" height="39" rx="7" class="view-cell"/>
-            <text x="388" y="74" class="label">100 · 一级楼 / Root</text>
-            <path d="M392 87 V230 H413" class="link"/>
-            <path d="M392 122 H413" class="link"/>
-            <rect x="413" y="102" width="192" height="39" rx="7" class="view-cell"/>
-            <text x="429" y="128" class="label">101</text>
-            <path d="M392 176 H413" class="link"/>
-            <rect x="413" y="156" width="192" height="39" rx="7" class="view-cell"/>
-            <text x="429" y="182" class="label">103 · 回复 @101</text>
-            <path d="M392 230 H413" class="link"/>
-            <rect x="413" y="210" width="192" height="39" rx="7" class="view-cell"/>
-            <text x="429" y="236" class="label">102</text>
-            <text x="374" y="278" class="small">同级回复 / Flat replies</text>
-            <rect x="20" y="304" width="586" height="62" rx="7" class="slice"/>
-            <text x="36" y="329" class="small">逐楼取样 / Limit per root</text>
-            <text x="36" y="353" class="label">1 SQL · 20 × LIMIT 3 → ≤80 bodies</text>
+            <text x="25" y="43" class="result"><tspan class="lang-zh">存储关系</tspan> <tspan class="lang-en">Stored links</tspan></text>
+            <path d="M25 61 H689 M341 80 V333" class="rule"/>
+            <path d="M47 129 V308 H69 M47 172 H69" class="route"/>
+            <path d="M91 197 V240 H113" class="route"/>
+            <rect x="25" y="79" width="200" height="50" rx="8" class="record"/>
+            <text x="40" y="110" class="value key">100</text>
+            <text x="210" y="110" text-anchor="end">parent NULL</text>
+            <rect x="69" y="147" width="200" height="50" rx="8" class="record"/>
+            <text x="84" y="178" class="value key">101</text>
+            <text x="254" y="178" text-anchor="end">parent 100</text>
+            <rect x="113" y="215" width="200" height="50" rx="8" class="record"/>
+            <text x="128" y="246" class="value key">103</text>
+            <text x="298" y="246" text-anchor="end">parent 101</text>
+            <rect x="69" y="283" width="200" height="50" rx="8" class="record"/>
+            <text x="84" y="314" class="value key">102</text>
+            <text x="254" y="314" text-anchor="end">parent 100</text>
+            <text x="370" y="43" class="result"><tspan class="lang-zh">两级展示</tspan> <tspan class="lang-en">Two levels</tspan></text>
+            <rect x="370" y="79" width="319" height="50" rx="8" class="record"/>
+            <text x="388" y="110" class="key">100 · <tspan class="lang-zh">一级楼</tspan> <tspan class="lang-en">Root</tspan></text>
+            <text x="670" y="110" class="value" text-anchor="end">root_id = 100</text>
+            <path d="M391 129 V308 H411 M391 172 H411 M391 240 H411" class="route"/>
+            <rect x="411" y="147" width="278" height="50" rx="8" class="sheet"/>
+            <text x="428" y="178" class="value">103</text>
+            <text x="489" y="178"><tspan class="lang-zh">回复</tspan> <tspan class="lang-en">to</tspan> @101</text>
+            <text x="670" y="178" class="field" text-anchor="end">t₃</text>
+            <rect x="411" y="215" width="278" height="50" rx="8" class="sheet"/>
+            <text x="428" y="246" class="value">102</text>
+            <text x="489" y="246"><tspan class="lang-zh">回复</tspan> <tspan class="lang-en">to</tspan> @100</text>
+            <text x="670" y="246" class="field" text-anchor="end">t₂</text>
+            <rect x="411" y="283" width="278" height="50" rx="8" class="sheet"/>
+            <text x="428" y="314" class="value">101</text>
+            <text x="489" y="314"><tspan class="lang-zh">回复</tspan> <tspan class="lang-en">to</tspan> @100</text>
+            <text x="670" y="314" class="field" text-anchor="end">t₁</text>
+            <path d="M25 356 H689" class="rule"/>
+            <text x="25" y="389" class="key">1 SQL · LATERAL</text>
+            <text x="689" y="389" class="value" text-anchor="end">20 + 20 × 3 = 80 max</text>
+            <rect x="25" y="407" width="317" height="73" rx="8" class="denied"/>
+            <rect x="372" y="407" width="317" height="73" rx="8" class="anchor"/>
+            <text x="183" y="434" class="value failure" text-anchor="middle">Global LIMIT 60</text>
+            <text x="530" y="434" class="value focus-text" text-anchor="middle">20 × LIMIT 3</text>
+            <text x="183" y="463" text-anchor="middle"><tspan class="lang-zh">热楼可独占</tspan> <tspan class="lang-en">60 for one root</tspan></text>
+            <text x="530" y="463" text-anchor="middle"><tspan class="lang-zh">至多 20 次探测</tspan> <tspan class="lang-en">≤ 20 probes</tspan></text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">每楼各取 LIMIT 3，才能让 20 个楼都获得有界预览；把它们合起来取 LIMIT 60，可能让一个热楼占满名额。一条 SQL 可以批量完成 20 次有界索引探测，减少网络往返，但探测本身的成本仍要计算。</span> <span class="lang-en">LIMIT 3 belongs to each root, not LIMIT 60 across all 20 roots. One SQL batches 20 bounded index probes to reduce network round trips; their work still counts.</span></figcaption>
@@ -233,42 +444,49 @@
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">整楼十万条也不一次取完</span><span class="lang-en">Reject an unbounded first screen</span></p>
         <div class="plot">
-          <svg viewBox="0 0 628 458" class="board thread-map" style="--drawing-width:628" role="img" aria-labelledby="d2s5t d2s5d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d2s5t d2s5d">
             <title id="d2s5t">整楼十万条也不一次取完 / Reject an unbounded first screen</title>
             <desc id="d2s5d">首屏最多 20 个一级楼和 60 条回复正文。拒绝递归取全树；点开某楼再从该楼预览末尾接着翻。 The first screen has up to twenty roots and sixty replies. Reject a recursive fetch of all 100,000; expand from the chosen thread’s own cursor.</desc>
-            <text x="20" y="32" class="heading">存储关系 / Stored links</text>
-            <path d="M44 85 V230 H75" class="link"/>
-            <path d="M44 122 H75" class="link"/>
-            <rect x="20" y="48" width="190" height="39" rx="7" class="record"/>
-            <text x="115" y="74" class="on-record" text-anchor="middle">100 · parent NULL</text>
-            <rect x="75" y="102" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="128" class="on-record" text-anchor="middle">101 · parent 100</text>
-            <rect x="75" y="210" width="190" height="39" rx="7" class="record"/>
-            <text x="170" y="236" class="on-record" text-anchor="middle">102 · parent 100</text>
-            <path d="M102 141 V176 H130" class="link"/>
-            <rect x="130" y="156" width="190" height="39" rx="7" class="record"/>
-            <text x="225" y="182" class="on-record" text-anchor="middle">103 · parent 101</text>
-            <text x="20" y="278" class="small">101, 102, 103 · root_id = 100</text>
-            <text x="374" y="32" class="heading">两级展示 / Two levels</text>
-            <rect x="374" y="48" width="224" height="39" rx="7" class="view-cell"/>
-            <text x="388" y="74" class="label">100 · 一级楼 / Root</text>
-            <path d="M392 87 V230 H413" class="link"/>
-            <path d="M392 122 H413" class="link"/>
-            <rect x="413" y="102" width="192" height="39" rx="7" class="view-cell"/>
-            <text x="429" y="128" class="label">101</text>
-            <path d="M392 176 H413" class="link"/>
-            <rect x="413" y="156" width="192" height="39" rx="7" class="view-cell"/>
-            <text x="429" y="182" class="label">103 · 回复 @101</text>
-            <path d="M392 230 H413" class="link"/>
-            <rect x="413" y="210" width="192" height="39" rx="7" class="view-cell"/>
-            <text x="429" y="236" class="label">102</text>
-            <text x="374" y="278" class="small">同级回复 / Flat replies</text>
-            <rect x="20" y="304" width="586" height="62" rx="7" class="slice"/>
-            <text x="36" y="329" class="small">逐楼取样 / Limit per root</text>
-            <text x="36" y="353" class="label">1 SQL · 20 × LIMIT 3 → ≤80 bodies</text>
-            <rect x="20" y="378" width="586" height="62" rx="7" class="denied"/>
-            <text x="36" y="404" class="small">不取整楼 / No full-tree scan</text>
-            <text x="36" y="428" class="label">100,000 replies → 按楼续翻 / thread cursor</text>
+            <text x="25" y="43" class="result"><tspan class="lang-zh">存储关系</tspan> <tspan class="lang-en">Stored links</tspan></text>
+            <path d="M25 61 H689 M341 80 V333" class="rule"/>
+            <path d="M47 129 V308 H69 M47 172 H69" class="route"/>
+            <path d="M91 197 V240 H113" class="route"/>
+            <rect x="25" y="79" width="200" height="50" rx="8" class="record"/>
+            <text x="40" y="110" class="value key">100</text>
+            <text x="210" y="110" text-anchor="end">parent NULL</text>
+            <rect x="69" y="147" width="200" height="50" rx="8" class="record"/>
+            <text x="84" y="178" class="value key">101</text>
+            <text x="254" y="178" text-anchor="end">parent 100</text>
+            <rect x="113" y="215" width="200" height="50" rx="8" class="record"/>
+            <text x="128" y="246" class="value key">103</text>
+            <text x="298" y="246" text-anchor="end">parent 101</text>
+            <rect x="69" y="283" width="200" height="50" rx="8" class="record"/>
+            <text x="84" y="314" class="value key">102</text>
+            <text x="254" y="314" text-anchor="end">parent 100</text>
+            <text x="370" y="43" class="result"><tspan class="lang-zh">两级展示</tspan> <tspan class="lang-en">Two levels</tspan></text>
+            <rect x="370" y="79" width="319" height="50" rx="8" class="record"/>
+            <text x="388" y="110" class="key">100 · <tspan class="lang-zh">一级楼</tspan> <tspan class="lang-en">Root</tspan></text>
+            <text x="670" y="110" class="value" text-anchor="end">root_id = 100</text>
+            <path d="M391 129 V308 H411 M391 172 H411 M391 240 H411" class="route"/>
+            <rect x="411" y="147" width="278" height="50" rx="8" class="sheet"/>
+            <text x="428" y="178" class="value">103</text>
+            <text x="489" y="178"><tspan class="lang-zh">回复</tspan> <tspan class="lang-en">to</tspan> @101</text>
+            <text x="670" y="178" class="field" text-anchor="end">t₃</text>
+            <rect x="411" y="215" width="278" height="50" rx="8" class="sheet"/>
+            <text x="428" y="246" class="value">102</text>
+            <text x="489" y="246"><tspan class="lang-zh">回复</tspan> <tspan class="lang-en">to</tspan> @100</text>
+            <text x="670" y="246" class="field" text-anchor="end">t₂</text>
+            <rect x="411" y="283" width="278" height="50" rx="8" class="anchor"/>
+            <text x="428" y="314" class="value focus-text">101</text>
+            <text x="489" y="314" class="focus-text"><tspan class="lang-zh">回复</tspan> <tspan class="lang-en">to</tspan> @100</text>
+            <text x="670" y="314" class="field" text-anchor="end">t₁</text>
+            <path d="M550 334 V367 m-5 -7 l5 7 5 -7" class="trace"/>
+            <text x="25" y="381" class="key">1 SQL · 20 × LIMIT 3</text>
+            <text x="689" y="395" class="value focus-text" text-anchor="end">root 100 · after (t₁, 101)</text>
+            <text x="25" y="412">≤ 20 + 60 = 80 <tspan class="lang-zh">条正文</tspan> <tspan class="lang-en">bodies</tspan></text>
+            <text x="689" y="424" text-anchor="end"><tspan class="lang-zh">展开本楼</tspan> <tspan class="lang-en">Expand thread</tspan> · LIMIT 20</text>
+            <rect x="25" y="448" width="664" height="45" rx="8" class="denied"/>
+            <text x="357" y="477" class="failure" text-anchor="middle"><tspan class="lang-zh">拒绝整楼递归</tspan> <tspan class="lang-en">No full-tree fetch</tspan> · 100,000 replies ≈ 50–100 MB</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">完整图保留了被否决的整树递归读取路径。即使一楼有 10 万条回复，首屏仍至多返回 80 条正文；用户点击“展开更多”时，再用该楼自己的游标继续读取。</span> <span class="lang-en">The complete diagram retains the rejected full-tree path. Even a thread with 100,000 replies returns at most 80 initial bodies; expansion uses its own root cursor.</span></figcaption>
@@ -313,15 +531,37 @@ WHERE post_id = :post AND root_id = :root AND parent_id IS NOT NULL
     AND status = 'visible' AND (created_at, id) &lt; (:before_time, :before_id)
 ORDER BY created_at DESC, id DESC
 LIMIT 20;</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>一级查询还要保留曾经公开的楼容器。</strong>首次审核通过时，ever_public 被设为 true，之后不再清除。曾经公开的一级评论如果当前不可见，公共接口只返回 <code>unavailable</code>、公共结构 ID 和原排序时间，作为不含正文的占位；不返回当前审核状态、正文、作者或引用。从未公开的一级评论，无论处于 pending、rejected 还是 deleted 状态，都不进入公共页。一级评论被删除时，其回复不级联删除，已公开回复仍可留在原楼容器下；编辑后重新审核期间，新旧正文都隐藏。</p><p>因此，首屏最多包含 20 个楼容器和 60 条回复，至多有 80 条正文。按每条 1 KB 计算约为 80 KB，响应包装另计；如果读取一楼的全部 10 万条回复，则约需 50–100 MB。展开时，游标接在<strong>该楼最后一条预览</strong>后，每页再独立取 20 条。满页时可以返回续游标，因此列表末尾允许多一次空查询。可见回复数 reply_count 由带去重的异步投影维护，不统计待审评论，也不保证立即与当前页面中的数量一致。</p></div><div class="lang-en"><p><strong>Root queries must include tombstones:</strong> ever_public becomes true on first approval and never resets. A previously public root that is no longer visible exposes only unavailable, public structural ids and its original ordering time, without current moderation state, body, author or quotes. Never-public roots stay out entirely. Public replies can remain under old containers; deletion does not cascade, and edits hide both old and new bodies during review.</p><p>The screen has at most twenty containers plus sixty replies, hence at most eighty bodies: roughly 80 KB at 1 KB each, before wrappers. Loading a 100,000-reply thread would cost 50–100 MB. Expansion starts after <strong>that thread’s last preview</strong>, with its own twenty-row page. Full pages may issue a cursor and require a final empty query. reply_count is a deduplicated visible-reply projection, excluding pending; it need not immediately equal page membership.</p></div></div></section>
-<section><h2><span class="lang-zh">16.3 · 游标记录位置，审核仍会改变可见内容</span><span class="lang-en">16.3 · A cursor anchors position while visibility changes</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">16.3 · 游标记录位置，审核仍会改变可见内容</span><span class="lang-en">16.3 · A cursor anchors position while visibility changes</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">相同时间戳怎样排出先后？</span><span class="lang-en">The ordering must be unique</span></p>
         <div class="plot">
-          <svg viewBox="0 0 470 432" class="board" style="--drawing-width:470" role="img" aria-labelledby="d3s1t d3s1d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s1t d3s1d">
             <title id="d3s1t">相同时间戳怎样排出先后？ / The ordering must be unique</title>
             <desc id="d3s1d">同一帖、parent_id 为空且 ever_public 的一级楼按 (created_at,id) 共同倒序。三行时间同为 t，顺序是 105、104、103；实际每页最多 20 楼，隐藏楼不返回正文。 Roots in the same post with null parent_id and ever_public sort by (created_at,id) descending. At the shared time t, IDs descend 105, 104, 103. The real limit is 20 roots; hidden roots return no body.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d3s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d3s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d3s1.parchment.svg" x="0" y="4" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch16/d3s1.dracula.svg" x="0" y="4" width="714" height="106"/>
+            <text x="25" y="144" class="key"><tspan class="lang-zh">一级楼排序</tspan> <tspan class="lang-en">Root order</tspan></text>
+            <text x="689" y="144" class="value" text-anchor="end">LIMIT 20</text>
+            <rect x="25" y="169" width="664" height="226" rx="8" class="sheet"/>
+            <rect x="458" y="169" width="231" height="226" rx="8" class="anchor"/>
+            <path d="M25 224 H689 M25 281 H689 M25 338 H689 M178 169 V395" class="rule"/>
+            <text x="101" y="203" class="field" text-anchor="middle"><tspan class="lang-zh">位置</tspan> <tspan class="lang-en">Rank</tspan></text>
+            <text x="318" y="203" class="value" text-anchor="middle">created_at ↓</text>
+            <text x="573" y="203" class="value focus-text" text-anchor="middle">id ↓</text>
+            <text x="101" y="260" class="field" text-anchor="middle">1</text>
+            <text x="318" y="260" class="value" text-anchor="middle">t</text>
+            <text x="573" y="260" class="value focus-text" text-anchor="middle">105</text>
+            <text x="101" y="317" class="field" text-anchor="middle">2</text>
+            <text x="318" y="317" class="value" text-anchor="middle">t</text>
+            <text x="573" y="317" class="value focus-text" text-anchor="middle">104</text>
+            <text x="101" y="374" class="field" text-anchor="middle">3</text>
+            <text x="318" y="374" class="value" text-anchor="middle">t</text>
+            <text x="573" y="374" class="value focus-text" text-anchor="middle">103</text>
+            <text x="357" y="437" class="value key" text-anchor="middle">(created_at, id) DESC</text>
+            <g class="paired field">
+              <text x="357" y="477" class="lang-zh">当前不可见的楼只保留容器，绝不返回正文</text>
+              <text x="357" y="477" class="lang-en">A hidden root keeps its container, never its body.</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">三行的 created_at 都是 t，第二个排序键 id 才把顺序定为 105、104、103。只取同帖曾公开的一级楼，最多 20 个；当前不可见的楼只留容器。索引要匹配筛选和排序；[1][2] 说明查询机制，不提供本章的 QPS 结论。</span> <span class="lang-en">All three rows have timestamp t; the second key, id, orders them 105, 104, 103. Take up to 20 previously public roots in this post; currently hidden roots return containers only. Match the index to the filter and order. [1][2] explain the mechanism, not throughput.</span></figcaption>
@@ -329,21 +569,41 @@ LIMIT 20;</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>一
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">第一页停在完整位置</span><span class="lang-en">A page ends at a tuple</span></p>
         <div class="plot">
-          <svg viewBox="0 0 552 224" class="board thread-map" style="--drawing-width:552" role="img" aria-labelledby="d3s2t d3s2d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s2t d3s2d">
             <title id="d3s2t">第一页停在完整位置 / A page ends at a tuple</title>
             <desc id="d3s2d">图示页大小为 3。时间同为 t 的 105、104、103 按 id 倒序排列，最后一行同时记住 t 和 103。 Three tied example rows descend by ID. The last row of page one fixes both t and 103; the real page limit remains twenty.</desc>
-            <text x="20" y="32" class="heading">排序键 / Sort key</text>
-            <text x="228" y="32" class="heading">页内位置 / Reading position</text>
-            <rect x="20" y="47" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="71" class="label" text-anchor="middle">(t, 105)</text>
-            <text x="228" y="71" class="small">第 1 页 / Page 1</text>
-            <rect x="20" y="90" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="114" class="label" text-anchor="middle">(t, 104)</text>
-            <text x="228" y="114" class="small">第 1 页 / Page 1</text>
-            <rect x="20" y="133" width="180" height="34" rx="5" class="anchor"/>
-            <text x="110" y="157" class="on-record" text-anchor="middle">(t, 103)</text>
-            <text x="228" y="157" class="small">页末 / Last row</text>
-            <text x="20" y="203" class="small">示例每页 3 条 / Three rows per example page</text>
+            <text x="25" y="41" class="key"><tspan class="lang-zh">排序键</tspan> <tspan class="lang-en">Sort key</tspan></text>
+            <text x="689" y="41" class="value" text-anchor="end">(created_at, id) DESC</text>
+            <path d="M25 61 H689 M339 82 V431" class="rule"/>
+            <text x="173" y="104" class="field" text-anchor="middle"><tspan class="lang-zh">示例</tspan> <tspan class="lang-en">Example</tspan> · LIMIT 3</text>
+            <rect x="25" y="129" width="152" height="40" rx="6" class="sheet"/>
+            <text x="101" y="155" class="value" text-anchor="middle">(t, 105)</text>
+            <text x="192" y="155" class="field"><tspan class="lang-zh">第 1 页</tspan> <tspan class="lang-en">Page 1</tspan></text>
+            <rect x="25" y="180" width="152" height="40" rx="6" class="sheet"/>
+            <text x="101" y="206" class="value" text-anchor="middle">(t, 104)</text>
+            <text x="192" y="206" class="field"><tspan class="lang-zh">第 1 页</tspan> <tspan class="lang-en">Page 1</tspan></text>
+            <rect x="25" y="231" width="152" height="40" rx="6" class="anchor"/>
+            <text x="101" y="257" class="value focus-text" text-anchor="middle">(t, 103)</text>
+            <text x="192" y="257" class="focus-text"><tspan class="lang-zh">页末</tspan> <tspan class="lang-en">Last</tspan></text>
+            <path d="M25 277 H321" class="route" stroke-dasharray="5 4"/>
+            <text x="369" y="106" class="result"><tspan class="lang-zh">第一页</tspan> <tspan class="lang-en">Page 1</tspan></text>
+            <text x="529" y="162" class="field" text-anchor="middle"><tspan class="lang-zh">时间相同，按 id 倒序</tspan> <tspan class="lang-en">Ties: id ↓</tspan></text>
+            <path d="M370 186 H688" class="rule"/>
+            <text x="368" y="222" class="key"><tspan class="lang-zh">记录完整位置</tspan> <tspan class="lang-en">Save both keys</tspan></text>
+            <text x="529" y="259" class="value focus-text" text-anchor="middle">last = (t, 103)</text>
+            <rect x="25" y="306" width="296" height="119" rx="8" class="denied"/>
+            <text x="173" y="347" class="value failure" text-anchor="middle">created_at &lt; t</text>
+            <g class="paired failure">
+              <text x="173" y="393" class="lang-zh">漏掉 (t, 102)</text>
+              <text x="173" y="393" class="lang-en">Skips (t, 102)</text>
+            </g>
+            <rect x="367" y="306" width="322" height="119" rx="8" class="record"/>
+            <text x="528" y="347" class="value key" text-anchor="middle">(created_at, id) &lt; (t, 103)</text>
+            <g class="paired key">
+              <text x="528" y="393" class="lang-zh">从 (t, 102) 继续</text>
+              <text x="528" y="393" class="lang-en">Resume at (t, 102)</text>
+            </g>
+            <text x="357" y="472" class="field" text-anchor="middle"><tspan class="lang-zh">每页示例 3 条，实际最多 20 楼</tspan> <tspan class="lang-en">Demo: 3 per page. Real limit: 20 roots.</tspan></text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">为了看清翻页边界，图中每页只画 3 条，本章的页大小假设仍是 20 条。第一页结束于 (t,103)，下一页必须带上这个完整位置，不能只带时间戳。</span> <span class="lang-en">The diagram uses 3 rows to show the boundary; A4 still uses 20 per page. Page 1 ends at (t,103), not merely at timestamp t.</span></figcaption>
@@ -351,24 +611,43 @@ LIMIT 20;</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>一
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">游标绑定哪一次查询？</span><span class="lang-en">Bind the cursor to its query</span></p>
         <div class="plot">
-          <svg viewBox="0 0 552 286" class="board thread-map" style="--drawing-width:552" role="img" aria-labelledby="d3s3t d3s3d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s3t d3s3d">
             <title id="d3s3t">游标绑定哪一次查询？ / Bind the cursor to its query</title>
             <desc id="d3s3d">签名把帖子、范围、排序和末元组绑定到游标；服务还要独立检查访问权限。 A signed cursor binds the post, scope, order and final tuple, alongside limit, format and expiry. The API authorizes the request separately.</desc>
-            <text x="20" y="32" class="heading">排序键 / Sort key</text>
-            <text x="228" y="32" class="heading">页内位置 / Reading position</text>
-            <rect x="20" y="47" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="71" class="label" text-anchor="middle">(t, 105)</text>
-            <text x="228" y="71" class="small">第 1 页 / Page 1</text>
-            <rect x="20" y="90" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="114" class="label" text-anchor="middle">(t, 104)</text>
-            <text x="228" y="114" class="small">第 1 页 / Page 1</text>
-            <rect x="20" y="133" width="180" height="34" rx="5" class="anchor"/>
-            <text x="110" y="157" class="on-record" text-anchor="middle">(t, 103)</text>
-            <text x="228" y="157" class="small">锚点 / Anchor</text>
-            <rect x="20" y="186" width="510" height="84" rx="7" class="slice"/>
-            <text x="35" y="211" class="small">签名 / Signed: post · scope · order · (t, 103)</text>
-            <text x="35" y="236" class="small">format · limit · expires</text>
-            <text x="35" y="259" class="small">另查权限 / Authorize separately</text>
+            <text x="25" y="41" class="key"><tspan class="lang-zh">排序键</tspan> <tspan class="lang-en">Sort key</tspan></text>
+            <text x="689" y="41" class="value" text-anchor="end">(created_at, id) DESC</text>
+            <path d="M25 61 H689 M339 82 V431" class="rule"/>
+            <text x="173" y="104" class="field" text-anchor="middle"><tspan class="lang-zh">示例</tspan> <tspan class="lang-en">Example</tspan> · LIMIT 3</text>
+            <rect x="25" y="129" width="152" height="40" rx="6" class="sheet"/>
+            <text x="101" y="155" class="value" text-anchor="middle">(t, 105)</text>
+            <text x="192" y="155" class="field"><tspan class="lang-zh">第 1 页</tspan> <tspan class="lang-en">Page 1</tspan></text>
+            <rect x="25" y="180" width="152" height="40" rx="6" class="sheet"/>
+            <text x="101" y="206" class="value" text-anchor="middle">(t, 104)</text>
+            <text x="192" y="206" class="field"><tspan class="lang-zh">第 1 页</tspan> <tspan class="lang-en">Page 1</tspan></text>
+            <rect x="25" y="231" width="152" height="40" rx="6" class="anchor"/>
+            <text x="101" y="257" class="value focus-text" text-anchor="middle">(t, 103)</text>
+            <text x="192" y="257" class="focus-text"><tspan class="lang-zh">锚点</tspan> <tspan class="lang-en">Anchor</tspan></text>
+            <path d="M25 277 H321" class="route" stroke-dasharray="5 4"/>
+            <rect x="367" y="80" width="322" height="245" rx="9" class="record" stroke-dasharray="6 4"/>
+            <text x="386" y="114" class="key"><tspan class="lang-zh">游标签名</tspan> <tspan class="lang-en">Signed cursor</tspan></text>
+            <path d="M386 132 H670" class="rule"/>
+            <text x="386" y="164" class="value">format · post · order</text>
+            <text x="386" y="204" class="value">scope: roots or root_id</text>
+            <text x="386" y="256" class="value focus-text">last = (t, 103)</text>
+            <text x="386" y="299" class="value">limit · expires</text>
+            <path d="M313 251 H365 m-7 -5 l7 5 -7 5" class="trace"/>
+            <rect x="25" y="341" width="296" height="79" rx="8" class="denied"/>
+            <g class="paired failure">
+              <text x="173" y="386" class="lang-zh">无效、过期或上下文不同</text>
+              <text x="173" y="386" class="lang-en">Invalid, expired or mismatched</text>
+            </g>
+            <rect x="367" y="341" width="322" height="79" rx="8" class="sheet"/>
+            <g class="paired key">
+              <text x="528" y="386" class="lang-zh">有效签名也不等于有权访问</text>
+              <text x="528" y="386" class="lang-en">A valid signature grants no access</text>
+            </g>
+            <text x="173" y="473" class="failure" text-anchor="middle"><tspan class="lang-zh">拒绝请求</tspan> <tspan class="lang-en">Reject</tspan></text>
+            <text x="528" y="473" class="key" text-anchor="middle"><tspan class="lang-zh">API 另行鉴权</tspan> <tspan class="lang-en">Check access</tspan></text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">游标把帖子、一级或楼内范围、排序模式和最后一条记录的位置绑定起来，再加上签名。游标内容不可直接读懂，并不意味着持有者有访问权限；API 仍须鉴权。</span> <span class="lang-en">Bind the cursor to the post, root scope, order and last tuple, then sign it. Opaque encoding grants no access; API authorization still applies.</span></figcaption>
@@ -376,26 +655,47 @@ LIMIT 20;</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>一
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">顶端插入不移动旧锚点</span><span class="lang-en">Insertion does not shift the anchor</span></p>
         <div class="plot">
-          <svg viewBox="0 0 552 310" class="board thread-map" style="--drawing-width:552" role="img" aria-labelledby="d3s4t d3s4d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s4t d3s4d">
             <title id="d3s4t">顶端插入不移动旧锚点 / Insertion does not shift the anchor</title>
             <desc id="d3s4d">106 在第一页返回后才公开。重新跳过三行会再读到 103；按元组续查仍严格从 (t,103) 以下开始。 After 106 enters above the old page, OFFSET 3 would repeat 103. A keyset query still seeks strictly below the saved tuple.</desc>
-            <text x="20" y="32" class="heading">排序键 / Sort key</text>
-            <text x="228" y="32" class="heading">页内位置 / Reading position</text>
-            <rect x="20" y="47" width="180" height="34" rx="5" class="slice"/>
-            <text x="110" y="71" class="label" text-anchor="middle">(t, 106)</text>
-            <text x="228" y="71" class="small">新公开 / Newly public</text>
-            <rect x="20" y="90" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="114" class="label" text-anchor="middle">(t, 105)</text>
-            <text x="228" y="114" class="small">第 1 页 / Page 1</text>
-            <rect x="20" y="133" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="157" class="label" text-anchor="middle">(t, 104)</text>
-            <text x="228" y="157" class="small">第 1 页 / Page 1</text>
-            <rect x="20" y="176" width="180" height="34" rx="5" class="anchor"/>
-            <text x="110" y="200" class="on-record" text-anchor="middle">(t, 103)</text>
-            <text x="228" y="200" class="small">锚点 / Anchor</text>
-            <rect x="20" y="229" width="510" height="65" rx="7" class="denied"/>
-            <text x="35" y="254" class="small">OFFSET 3 → 103 重复 / repeats 103</text>
-            <text x="35" y="279" class="small">游标续查 / Seek: (created_at, id) &lt; (t, 103)</text>
+            <text x="25" y="41" class="key"><tspan class="lang-zh">排序键</tspan> <tspan class="lang-en">Sort key</tspan></text>
+            <text x="689" y="41" class="value" text-anchor="end">(created_at, id) DESC</text>
+            <path d="M25 61 H689 M339 82 V431" class="rule"/>
+            <rect x="25" y="78" width="152" height="40" rx="6" class="slice"/>
+            <text x="101" y="104" class="value" text-anchor="middle">(t, 106)</text>
+            <text x="192" y="104" class="field"><tspan class="lang-zh">新公开</tspan> <tspan class="lang-en">New</tspan></text>
+            <rect x="25" y="129" width="152" height="40" rx="6" class="sheet"/>
+            <text x="101" y="155" class="value" text-anchor="middle">(t, 105)</text>
+            <text x="192" y="155" class="field"><tspan class="lang-zh">第 1 页</tspan> <tspan class="lang-en">Page 1</tspan></text>
+            <rect x="25" y="180" width="152" height="40" rx="6" class="sheet"/>
+            <text x="101" y="206" class="value" text-anchor="middle">(t, 104)</text>
+            <text x="192" y="206" class="field"><tspan class="lang-zh">第 1 页</tspan> <tspan class="lang-en">Page 1</tspan></text>
+            <rect x="25" y="231" width="152" height="40" rx="6" class="anchor"/>
+            <text x="101" y="257" class="value focus-text" text-anchor="middle">(t, 103)</text>
+            <text x="192" y="257" class="focus-text"><tspan class="lang-zh">锚点</tspan> <tspan class="lang-en">Anchor</tspan></text>
+            <path d="M25 277 H321" class="route" stroke-dasharray="5 4"/>
+            <path d="M306 79 H320 V220 H306" class="route"/>
+            <rect x="363" y="78" width="326" height="193" rx="8" class="denied"/>
+            <text x="526" y="117" class="value failure" text-anchor="middle">OFFSET 3</text>
+            <g class="paired field">
+              <text x="526" y="166" class="lang-zh">重新跳过 106、105、104</text>
+              <text x="526" y="166" class="lang-en">Skip 106, 105, 104 this time</text>
+            </g>
+            <path d="M312 251 H362 m-7 -5 l7 5 -7 5" class="route"/>
+            <text x="526" y="245" class="failure" text-anchor="middle"><tspan class="lang-zh">重复返回</tspan> <tspan class="lang-en">Repeat</tspan> (t, 103)</text>
+            <rect x="25" y="293" width="296" height="124" rx="8" class="record"/>
+            <text x="173" y="334" class="value key" text-anchor="middle">(t, 102)</text>
+            <g class="paired field">
+              <text x="173" y="385" class="lang-zh">下一条，时间仍为 t</text>
+              <text x="173" y="385" class="lang-en">Next row, still at t</text>
+            </g>
+            <rect x="363" y="293" width="326" height="124" rx="8" class="anchor"/>
+            <text x="526" y="334" class="value focus-text" text-anchor="middle">(created_at, id) &lt; (t, 103)</text>
+            <g class="paired focus-text">
+              <text x="526" y="385" class="lang-zh">只读锚点以下的行</text>
+              <text x="526" y="385" class="lang-en">Seek strictly below the anchor</text>
+            </g>
+            <text x="357" y="473" class="field" text-anchor="middle"><tspan class="lang-zh">新公开的 106 改变位置序号，不改变旧游标</tspan> <tspan class="lang-en">106 changes ranks, not the cursor.</tspan></text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">评论 106 审核通过后排到顶部，原来的锚点 (t,103) 保持不变。如果重新用 OFFSET 3 数位置，可能再次得到 103；游标查询则继续取小于 (t,103) 的记录。</span> <span class="lang-en">106 is approved above the anchor without moving it. OFFSET 3 counts positions again and may repeat 103; the cursor continues with &lt; (t,103).</span></figcaption>
@@ -403,49 +703,86 @@ LIMIT 20;</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>一
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">向下翻页并不冻结可见集合</span><span class="lang-en">Seek below the anchor, name the limit</span></p>
         <div class="plot">
-          <svg viewBox="0 0 552 439" class="board thread-map" style="--drawing-width:552" role="img" aria-labelledby="d3s5t d3s5d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d3s5t d3s5d">
             <title id="d3s5t">向下翻页并不冻结可见集合 / Seek below the anchor, name the limit</title>
             <desc id="d3s5d">第二页为 102、101、100。已经翻过的区间若后来出现新公开的记录，需刷新才能发现。 Page two reads 102, 101 and 100. Approval above the passed anchor requires refresh; the cursor is not a snapshot.</desc>
-            <text x="20" y="32" class="heading">排序键 / Sort key</text>
-            <text x="228" y="32" class="heading">页内位置 / Reading position</text>
-            <rect x="20" y="47" width="180" height="34" rx="5" class="slice"/>
-            <text x="110" y="71" class="label" text-anchor="middle">(t, 106)</text>
-            <text x="228" y="71" class="small">新公开 / Newly public</text>
-            <rect x="20" y="90" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="114" class="label" text-anchor="middle">(t, 105)</text>
-            <text x="228" y="114" class="small">第 1 页 / Page 1</text>
-            <rect x="20" y="133" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="157" class="label" text-anchor="middle">(t, 104)</text>
-            <text x="228" y="157" class="small">第 1 页 / Page 1</text>
-            <rect x="20" y="176" width="180" height="34" rx="5" class="anchor"/>
-            <text x="110" y="200" class="on-record" text-anchor="middle">(t, 103)</text>
-            <text x="228" y="200" class="small">锚点 / Anchor</text>
-            <rect x="20" y="219" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="243" class="label" text-anchor="middle">(t, 102)</text>
-            <text x="228" y="243" class="small">第 2 页 / Page 2</text>
-            <rect x="20" y="262" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="286" class="label" text-anchor="middle">(t, 101)</text>
-            <text x="228" y="286" class="small">第 2 页 / Page 2</text>
-            <rect x="20" y="305" width="180" height="34" rx="5" class="view-cell"/>
-            <text x="110" y="329" class="label" text-anchor="middle">(t, 100)</text>
-            <text x="228" y="329" class="small">第 2 页 / Page 2</text>
-            <rect x="20" y="358" width="510" height="65" rx="7" class="slice"/>
-            <text x="35" y="383" class="small">新公开的 106 留在锚点上方，刷新可见。</text>
-            <text x="35" y="408" class="small">Refresh to see 106 above the passed anchor.</text>
+            <text x="25" y="41" class="key"><tspan class="lang-zh">排序键</tspan> <tspan class="lang-en">Sort key</tspan></text>
+            <text x="689" y="41" class="value" text-anchor="end">(created_at, id) DESC</text>
+            <path d="M25 61 H689 M339 82 V431" class="rule"/>
+            <rect x="25" y="78" width="152" height="40" rx="6" class="slice"/>
+            <text x="101" y="104" class="value" text-anchor="middle">(t, 106)</text>
+            <text x="192" y="104" class="field"><tspan class="lang-zh">新公开</tspan> <tspan class="lang-en">New</tspan></text>
+            <rect x="25" y="129" width="152" height="40" rx="6" class="sheet"/>
+            <text x="101" y="155" class="value" text-anchor="middle">(t, 105)</text>
+            <text x="192" y="155" class="field"><tspan class="lang-zh">第 1 页</tspan> <tspan class="lang-en">Page 1</tspan></text>
+            <rect x="25" y="180" width="152" height="40" rx="6" class="sheet"/>
+            <text x="101" y="206" class="value" text-anchor="middle">(t, 104)</text>
+            <text x="192" y="206" class="field"><tspan class="lang-zh">第 1 页</tspan> <tspan class="lang-en">Page 1</tspan></text>
+            <rect x="25" y="231" width="152" height="40" rx="6" class="anchor"/>
+            <text x="101" y="257" class="value focus-text" text-anchor="middle">(t, 103)</text>
+            <text x="192" y="257" class="focus-text"><tspan class="lang-zh">锚点</tspan> <tspan class="lang-en">Anchor</tspan></text>
+            <rect x="25" y="282" width="152" height="40" rx="6" class="record"/>
+            <text x="101" y="308" class="value" text-anchor="middle">(t, 102)</text>
+            <text x="192" y="308" class="key"><tspan class="lang-zh">第 2 页</tspan> <tspan class="lang-en">Page 2</tspan></text>
+            <rect x="25" y="333" width="152" height="40" rx="6" class="record"/>
+            <text x="101" y="359" class="value" text-anchor="middle">(t, 101)</text>
+            <text x="192" y="359" class="key"><tspan class="lang-zh">第 2 页</tspan> <tspan class="lang-en">Page 2</tspan></text>
+            <rect x="25" y="384" width="152" height="40" rx="6" class="record"/>
+            <text x="101" y="410" class="value" text-anchor="middle">(t, 100)</text>
+            <text x="192" y="410" class="key"><tspan class="lang-zh">第 2 页</tspan> <tspan class="lang-en">Page 2</tspan></text>
+            <path d="M25 277 H321" class="route" stroke-dasharray="5 4"/>
+            <rect x="365" y="77" width="324" height="92" rx="8" class="slice"/>
+            <g class="paired">
+              <text x="527" y="106" class="lang-zh">106 在翻过的区间才公开</text>
+              <text x="527" y="106" class="lang-en">106 appeared above the anchor</text>
+            </g>
+            <text x="527" y="151" class="key" text-anchor="middle"><tspan class="lang-zh">刷新可见</tspan> <tspan class="lang-en">Refresh to see 106</tspan></text>
+            <g class="paired field">
+              <text x="527" y="219" class="lang-zh">第一页已返回</text>
+              <text x="527" y="219" class="lang-en">Page 1 already returned</text>
+            </g>
+            <path d="M365 277 H689" class="route" stroke-dasharray="5 4"/>
+            <text x="527" y="261" class="value focus-text" text-anchor="middle">last = (t, 103)</text>
+            <text x="527" y="319" class="value key" text-anchor="middle">(created_at, id) &lt; (t, 103)</text>
+            <g class="paired field">
+              <text x="527" y="370" class="lang-zh">第二页不回头补 106</text>
+              <text x="527" y="370" class="lang-en">Page 2 cannot backfill 106</text>
+            </g>
+            <text x="527" y="414" class="result key" text-anchor="middle">102 · 101 · 100</text>
+            <g class="paired focus-text">
+              <text x="357" y="474" class="lang-zh">游标不是快照；发送前仍须过滤撤回的正文</text>
+              <text x="357" y="474" class="lang-en">No snapshot: withdrawn bodies must still be filtered.</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">完整图说明了游标在顶部插入时如何保持翻页位置，也展示了它的限制：较早创建的评论晚通过审核后，可能出现在用户已经翻过的区间，需要刷新才能发现。游标并不提供快照。</span> <span class="lang-en">The complete picture shows insertion stability and its limit: a late-approved older comment may enter an already-passed range. Refresh discovers it; a cursor is not a snapshot.</span></figcaption>
       </div>
     </figure><div class="bilingual"><div class="lang-zh"><p>列表统一按 <code>(created_at,id) DESC</code> 排序，下一页严格使用 <code>&lt; (:time,:id)</code> 继续查询。如果只记录时间，同一时间戳下的部分评论就可能被跳过。图中第一页为 105、104、103，顶部插入 106 后，OFFSET 3 可能再次返回 103；复合游标仍会接着读取 102、101、100。匹配查询的部分 B-tree 索引可以省去按位置跳过历史前缀的工作，但实际执行计划、MVCC 扫描量和尾延迟仍需检查。<a href="#ref-1">[1]</a><a href="#ref-2">[2]</a></p><p>游标签名覆盖 <code>format,post,scope(root-or-id),order,limit,last(time,id),expires</code>，分别约束格式、帖子、查询范围、排序、页大小、最后位置和有效期。验签失败、游标过期或上下文不匹配时，都要拒绝请求；签名不能代替鉴权。一级分页只读取曾经公开的楼容器，楼内分页只读取当前可见的回复。每次展开时，还要确认该一级楼属于当前帖子，而且曾经公开。</p></div><div class="lang-en"><p>Use (created_at,id) DESC and strictly seek below (:time,:id). Timestamp-only cursors skip ties. After page 105/104/103, a new 106 can cause OFFSET 3 to repeat 103, while the composite anchor continues to 102/101/100. Matching partial B-trees avoid positional prefix work, but actual plans, MVCC scans and tail latency still need measurement. <a href="#ref-1">[1]</a><a href="#ref-2">[2]</a></p><p>Sign format, post, scope(root-or-id), order, limit, last(time,id) and expiry. Reject signature, expiry or context mismatches. Signing is not authorization. Root pages contain ever_public containers; thread pages contain current visible replies. Expansion also validates the root’s post and public history.</p></div></div><div class="bilingual"><div class="lang-zh"><p><strong>实时列表的游标不会冻结可见集合。</strong>如果一条待审评论较晚通过，位置又在已经翻过的区间，继续下翻就不会补回它，需要刷新才能发现。删除和编辑也会立即改变可供查询的正文；在 Read Committed 隔离级别下，两次 SELECT 可以看到不同的已提交结果。<a href="#ref-9">[9]</a> 如果要求稳定遍历，可以保存带版本的 ID 结果集；按热度排序也需要排名版本 ranking_version。即使顺序固定，读取时仍必须过滤已经撤回的正文。</p></div><div class="lang-en"><p><strong>A live page is not a snapshot:</strong> a late approval above a passed anchor needs refresh. Deletion and editing change body membership; successive Read Committed SELECTs can observe different commits. <a href="#ref-9">[9]</a> Stable traversal can retain versioned ids, and ranking needs ranking_version. Frozen order still must filter withdrawn bodies.</p></div></div></section>
-<section><h2><span class="lang-zh">16.4 · 点赞：同时更新用户状态、总数和待入库增量</span><span class="lang-en">16.4 · Likes: change membership, total and dirty delta together</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">16.4 · 点赞：同时更新用户状态、总数和待入库增量</span><span class="lang-en">16.4 · Likes: change membership, total and dirty delta together</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">点赞确认承诺了什么？</span><span class="lang-en">A like is a state change</span></p>
         <div class="plot">
-          <svg viewBox="0 0 888 744" class="board" style="--drawing-width:888" role="img" aria-labelledby="d4s1t d4s1d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s1t d4s1d">
             <title id="d4s1t">点赞确认承诺了什么？ / A like is a state change</title>
             <desc id="d4s1d">用户设置目标状态。服务在点赞缓存内原子更新成员、总数与增量，然后经入口返回内存接收确认。 The client sets a desired state. The service changes membership, total and dirty delta atomically in the like cache and acknowledges memory acceptance via Edge.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d4s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d4s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d4s1.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch16/d4s1.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <text x="533" y="117" class="value key" text-anchor="middle">0 → 1 : +1</text>
+            <text x="533" y="153" class="value key" text-anchor="middle">1 → 0 : −1</text>
+            <text x="533" y="189" class="value" text-anchor="middle">1 → 1 :  0</text>
+            <rect x="106" y="218" width="150" height="144" rx="8" class="record" stroke-dasharray="6 4"/>
+            <text x="181" y="248" class="key" text-anchor="middle">Δ ≠ 0: HSET</text>
+            <text x="181" y="279" class="value" text-anchor="middle">u:user_id</text>
+            <text x="181" y="310" class="value" text-anchor="middle">total</text>
+            <text x="181" y="341" class="value" text-anchor="middle">delta</text>
+            <g class="paired focus-text">
+              <text x="533" y="411" class="lang-zh">只确认内存接收</text>
+              <text x="533" y="411" class="lang-en">Memory only</text>
+            </g>
+            <g class="paired failure">
+              <text x="533" y="469" class="lang-zh">未刷可能丢失</text>
+              <text x="533" y="469" class="lang-en">Loss before flush</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">点赞接口表达“把我的状态设为已赞”，而不是“再加一次”。只有新加入已赞用户时才加一，只有取消已有点赞时才减一。Like cache 的内存接收确认，与评论正文持久化后的确认，是两种不同的承诺。</span> <span class="lang-en">The API says “set liked,” not “increment again.” Add only for new membership; remove only when present. Like cache acceptance is weaker than a durable comment commit.</span></figcaption>
@@ -453,27 +790,35 @@ LIMIT 20;</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>一
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">同一哈希内一次写完</span><span class="lang-en">Deduplication and counting share one operation</span></p>
         <div class="plot">
-          <svg viewBox="0 0 580 321" class="board thread-map" style="--drawing-width:580" role="img" aria-labelledby="d4s2t d4s2d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s2t d4s2d">
             <title id="d4s2t">同一哈希内一次写完 / Deduplication and counting share one operation</title>
             <desc id="d4s2d">校验字段和类型后，一次 HSET 同时把成员从 0 改为 1、总数加一、待刷增量加一。 After validation, one HSET on the comment hash changes the member from 0 to 1 and increments total and dirty delta together.</desc>
-            <text x="20" y="32" class="heading">like:{comment:100}</text>
-            <text x="20" y="77" class="label">字段 / Field</text>
-            <text x="238" y="77" class="label">原值 / Before</text>
-            <text x="408" y="77" class="label">HSET 后 / After</text>
-            <rect x="20" y="91" width="539" height="43" rx="7" class="slice"/>
-            <text x="34" y="119" class="label">u:user_id</text>
-            <text x="270" y="119" class="label">0</text>
-            <text x="445" y="119" class="label">1</text>
-            <rect x="20" y="144" width="539" height="43" rx="7" class="slice"/>
-            <text x="34" y="172" class="label">total</text>
-            <text x="270" y="172" class="label">T</text>
-            <text x="445" y="172" class="label">T + 1</text>
-            <rect x="20" y="197" width="539" height="43" rx="7" class="slice"/>
-            <text x="34" y="225" class="label">delta</text>
-            <text x="270" y="225" class="label">D</text>
-            <text x="445" y="225" class="label">D + 1</text>
-            <text x="20" y="277" class="small">先校验，再原子写入三个字段。</text>
-            <text x="20" y="302" class="small">Validate first; update all three fields in one write.</text>
+            <text x="25" y="45" class="value result">like:{comment:100}</text>
+            <text x="689" y="45" class="key" text-anchor="end"><tspan class="lang-zh">同槽</tspan> <tspan class="lang-en">One slot</tspan> · Lua</text>
+            <rect x="25" y="71" width="664" height="111" rx="8" class="denied"/>
+            <text x="46" y="107" class="failure"><tspan class="lang-zh">分两次写</tspan> <tspan class="lang-en">Two writes</tspan></text>
+            <text x="669" y="107" class="failure" text-anchor="end"><tspan class="lang-zh">中途崩溃会漏计</tspan> <tspan class="lang-en">Crash loses the increment</tspan></text>
+            <text x="158" y="153" class="value" text-anchor="middle">SADD / SET NX</text>
+            <path d="M247 147 H336 M378 147 H473 m-7 -5 l7 5 -7 5" class="route"/>
+            <path d="M347 137 l20 20 M347 157 l20 -20" stroke="rgb(var(--dg-fail))" stroke-width="3"/>
+            <text x="571" y="153" class="value failure" text-anchor="middle">INCR</text>
+            <text x="25" y="222" class="key">ready = 1 · <tspan class="lang-zh">先验类型与范围</tspan> <tspan class="lang-en">Validate type + range</tspan></text>
+            <text x="689" y="222" class="failure" text-anchor="end"><tspan class="lang-zh">报错不回滚</tspan> <tspan class="lang-en">No rollback</tspan></text>
+            <rect x="25" y="248" width="664" height="237" rx="8" class="sheet"/>
+            <rect x="444" y="248" width="245" height="237" rx="9" class="record" stroke-dasharray="6 4"/>
+            <path d="M25 308 H689 M25 367 H689 M25 426 H689 M235 248 V485" class="rule"/>
+            <text x="46" y="285" class="field"><tspan class="lang-zh">字段</tspan> <tspan class="lang-en">Field</tspan></text>
+            <text x="339" y="285" class="field" text-anchor="middle"><tspan class="lang-zh">原值</tspan> <tspan class="lang-en">Before</tspan></text>
+            <text x="566" y="285" class="key" text-anchor="middle">1 HSET · <tspan class="lang-zh">写后</tspan> <tspan class="lang-en">After</tspan></text>
+            <text x="46" y="344" class="value">u:user_id</text>
+            <text x="339" y="344" class="value" text-anchor="middle">0</text>
+            <text x="566" y="344" class="value focus-text" text-anchor="middle">1</text>
+            <text x="46" y="403" class="value">total</text>
+            <text x="339" y="403" class="value" text-anchor="middle">T</text>
+            <text x="566" y="403" class="value focus-text" text-anchor="middle">T + 1</text>
+            <text x="46" y="462" class="value">delta</text>
+            <text x="339" y="462" class="value" text-anchor="middle">D</text>
+            <text x="566" y="462" class="value focus-text" text-anchor="middle">D + 1</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">如果先用 SADD 或 SET NX 去重，再单独执行 INCR，中途崩溃就可能漏计。短 Lua 脚本可让这些操作不被其他请求穿插；执行前还要校验类型，因为脚本运行报错不会自动回滚。在 Redis Cluster 中，涉及多个键时还必须让它们位于同一槽。[4][5]</span> <span class="lang-en">Separate deduplication then INCR can lose a count after a crash. A short script provides isolation; validate types because runtime errors do not roll back. Cluster keys must share a slot. [4][5]</span></figcaption>
@@ -481,29 +826,43 @@ LIMIT 20;</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>一
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">两次重试为什么不重复加数？</span><span class="lang-en">A retry leaves the total unchanged</span></p>
         <div class="plot">
-          <svg viewBox="0 0 610 260" class="board thread-map" style="--drawing-width:610" role="img" aria-labelledby="d4s3t d4s3d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s3t d4s3d">
             <title id="d4s3t">两次重试为什么不重复加数？ / A retry leaves the total unchanged</title>
             <desc id="d4s3d">同一用户连续三次设置已赞；初次产生 +1，两次重试均为 0，总数不再增加。 For three consecutive requests by one user to set liked, only the first changes membership: the count deltas are +1, 0 and 0.</desc>
-            <text x="20" y="31" class="heading">同一用户 · 同一目标 / One user sets liked</text>
-            <text x="20" y="78" class="small">请求 / Call</text>
-            <text x="202" y="78" class="small">成员 / Member</text>
-            <text x="385" y="78" class="label">Δ</text>
-            <text x="465" y="78" class="small">总数 / Total</text>
-            <rect x="20" y="91" width="568" height="44" rx="7" class="slice"/>
-            <text x="33" y="119" class="label">首次 / First</text>
-            <text x="211" y="119" class="label">0 → 1</text>
-            <text x="384" y="119" class="label">+1</text>
-            <text x="473" y="119" class="label">T + 1</text>
-            <rect x="20" y="146" width="568" height="44" rx="7" class="view-cell"/>
-            <text x="33" y="174" class="label">重试 / Retry 1</text>
-            <text x="211" y="174" class="label">1 → 1</text>
-            <text x="384" y="174" class="label">0</text>
-            <text x="473" y="174" class="label">T + 1</text>
-            <rect x="20" y="201" width="568" height="44" rx="7" class="view-cell"/>
-            <text x="33" y="229" class="label">重试 / Retry 2</text>
-            <text x="211" y="229" class="label">1 → 1</text>
-            <text x="384" y="229" class="label">0</text>
-            <text x="473" y="229" class="label">T + 1</text>
+            <text x="25" y="45" class="value result">like:{comment:100}</text>
+            <text x="689" y="45" class="value key" text-anchor="end">wanted = 1</text>
+            <g class="paired field">
+              <text x="357" y="95" class="lang-zh">同一用户连续三次设为已赞</text>
+              <text x="357" y="95" class="lang-en">One user sets the same target three times</text>
+            </g>
+            <rect x="25" y="138" width="664" height="221" rx="8" class="sheet"/>
+            <rect x="25" y="193" width="664" height="55" rx="6" class="anchor"/>
+            <path d="M25 303 H689 M178 138 V359 M333 138 V359 M414 138 V359 M550 138 V359" class="rule"/>
+            <text x="101" y="172" class="field" text-anchor="middle"><tspan class="lang-zh">请求</tspan> <tspan class="lang-en">Call</tspan></text>
+            <text x="255" y="172" class="field" text-anchor="middle">u:user_id</text>
+            <text x="373" y="172" class="field" text-anchor="middle">Δ</text>
+            <text x="482" y="172" class="field" text-anchor="middle">total</text>
+            <text x="620" y="172" class="field" text-anchor="middle">delta</text>
+            <text x="101" y="227" text-anchor="middle"><tspan class="lang-zh">首次</tspan> <tspan class="lang-en">First</tspan></text>
+            <text x="255" y="227" class="value" text-anchor="middle">0 → 1</text>
+            <text x="373" y="227" class="value focus-text" text-anchor="middle">+1</text>
+            <text x="482" y="227" class="value" text-anchor="middle">T + 1</text>
+            <text x="620" y="227" class="value" text-anchor="middle">D + 1</text>
+            <text x="101" y="282" text-anchor="middle"><tspan class="lang-zh">重试</tspan> <tspan class="lang-en">Retry</tspan> 1</text>
+            <text x="255" y="282" class="value" text-anchor="middle">1 → 1</text>
+            <text x="373" y="282" class="value key" text-anchor="middle">0</text>
+            <text x="482" y="282" class="value" text-anchor="middle">T + 1</text>
+            <text x="620" y="282" class="value" text-anchor="middle">D + 1</text>
+            <text x="101" y="337" text-anchor="middle"><tspan class="lang-zh">重试</tspan> <tspan class="lang-en">Retry</tspan> 2</text>
+            <text x="255" y="337" class="value" text-anchor="middle">1 → 1</text>
+            <text x="373" y="337" class="value key" text-anchor="middle">0</text>
+            <text x="482" y="337" class="value" text-anchor="middle">T + 1</text>
+            <text x="620" y="337" class="value" text-anchor="middle">D + 1</text>
+            <text x="357" y="405" class="value key" text-anchor="middle">Δ = wanted − old = 1 − 1 = 0</text>
+            <g class="paired field">
+              <text x="357" y="463" class="lang-zh">重试无需再写；约 5,787 次/秒的峰值仍需压测热键</text>
+              <text x="357" y="463" class="lang-en">Retries skip HSET. Load-test hot keys at the assumed 5,787 likes/s peak.</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">同一用户首次点赞后又重试两次，第一次产生 Δ=1，两次重试都是 Δ=0。这样无需在峰值约 5,787 次/秒的每次点赞中都更新关系库的同一计数行；单个 Redis 热键的承载能力仍需压测。</span> <span class="lang-en">For two retries by the same user, the first change has Δ=1 and both retries Δ=0. The 5,787/s peak avoids per-like updates of one SQL counter row; hot Redis keys still need measurement.</span></figcaption>
@@ -511,11 +870,26 @@ LIMIT 20;</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>一
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">冻结的是 b17，不是后续点赞</span><span class="lang-en">Flush an immutable batch</span></p>
         <div class="plot">
-          <svg viewBox="0 0 668 650" class="board" style="--drawing-width:668" role="img" aria-labelledby="d4s4t d4s4d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s4t d4s4d">
             <title id="d4s4t">冻结的是 b17，不是后续点赞 / Flush an immutable batch</title>
             <desc id="d4s4d">刷库进程让缓存原子冻结当前增量，得到批号 b17 与固定载荷；主库把批号账本和增量一起提交，再按批号清理缓存。 The flusher atomically rotates the cache delta into immutable b17. Primary commits its ledger entry and increment together. Only an acknowledged b17 may be cleared.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d4s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d4s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d4s4.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch16/d4s4.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <rect x="375" y="97" width="199" height="146" rx="8" class="record" stroke-dasharray="6 4"/>
+            <text x="474" y="129" class="value key" text-anchor="middle">b17 = D + 1</text>
+            <text x="474" y="161" class="value" text-anchor="middle">delta → 0</text>
+            <g class="paired field">
+              <text x="474" y="205" class="lang-zh">冻结与清零是同一步</text>
+              <text x="474" y="205" class="lang-en">One atomic rotation</text>
+            </g>
+            <g class="paired field">
+              <text x="239" y="282" class="lang-zh">新点赞写入活增量</text>
+              <text x="239" y="282" class="lang-en">New like: live field</text>
+            </g>
+            <text x="239" y="332" class="value focus-text" text-anchor="middle">delta: 0 → 1</text>
+            <text x="239" y="370" class="value key" text-anchor="middle">b17 = D + 1</text>
+            <text x="474" y="429" class="field" text-anchor="middle">1,000 keys / 10 s</text>
+            <text x="474" y="467" class="key" text-anchor="middle">≈ 100 TX/s</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">系统通过原子交换把当前增量冻结为批次 b17，之后的点赞继续累积到下一批。每 10 秒处理 1,000 个脏键，约为每秒 100 笔计数事务；每笔事务同时提交批号账本和计数增量。</span> <span class="lang-en">Atomically freeze b17 while new likes enter the next batch. 1,000 dirty keys flushed every 10 s mean about 100 counter transactions/s; ledger and increment commit together.</span></figcaption>
@@ -523,11 +897,29 @@ LIMIT 20;</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>一
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">已提交但回包丢失，重放哪一批？</span><span class="lang-en">Commit then lose the reply: replay b17</span></p>
         <div class="plot">
-          <svg viewBox="0 0 734 762" class="board" style="--drawing-width:734" role="img" aria-labelledby="d4s5t d4s5d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d4s5t d4s5d">
             <title id="d4s5t">已提交但回包丢失，重放哪一批？ / Commit then lose the reply: replay b17</title>
             <desc id="d4s5d">第一次提交 b17 后回包丢失。刷库进程重试相同批号和载荷，核对匹配账本后不再加数；收到确认才清理 b17。 The first b17 transaction commits but its reply is lost. A retry with the same payload matches the ledger without adding again. Only its acknowledgement lets the flusher clear b17.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d4s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d4s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d4s5.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch16/d4s5.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <text x="474" y="118" class="value key" text-anchor="middle">(comment_id, b17)</text>
+            <text x="474" y="160" class="value" text-anchor="middle">delta = D + 1</text>
+            <g class="paired key">
+              <text x="239" y="247" class="lang-zh">主库已提交</text>
+              <text x="239" y="247" class="lang-en">Already committed</text>
+            </g>
+            <g class="paired failure">
+              <text x="239" y="306" class="lang-zh">没收到确认，保留 b17</text>
+              <text x="239" y="306" class="lang-en">No ACK: retain b17</text>
+            </g>
+            <g class="paired field">
+              <text x="239" y="380" class="lang-zh">同批不同增量应报错</text>
+              <text x="239" y="380" class="lang-en">Changed delta: error</text>
+            </g>
+            <g class="paired failure">
+              <text x="474" y="462" class="lang-zh">未刷入库仍可能丢失</text>
+              <text x="474" y="462" class="lang-en">Unflushed likes can be lost</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">完整图保留了提交后丢失回包的故障窗口：刷库进程重试同一个 b17，由唯一批号阻止重复加数。不过，如果整层 Like cache 丢失，尚未入库的点赞仍可能丢失，这是 A8 明确允许的代价。</span> <span class="lang-en">After commit and a lost reply, replay b17; the unique batch id prevents another increment. Losing Like cache can still lose unflushed accepted likes, as A8 explicitly allows.</span></figcaption>
@@ -603,15 +995,40 @@ COMMIT;
 
 -- ACK only after commit. An unknown outcome retries this SAME id + delta.
 -- Frozen bytes and ids survive flusher restart; ids never repeat.</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>接收确认不等于持久化保证。</strong>A8 允许丢失内存中的成员状态和未刷批次。10 秒只是正常刷库周期，发生积压时，可能丢失的时间窗口会扩大；副本和 AOF 配置也会改变这个窗口。<a href="#ref-10">[10]</a> 每 10 秒把 1,000 条脏评论的增量写入数据库，约需每秒 100 笔计数事务，但每秒约 5,787 次成员状态更新仍然存在。</p><p>点赞缓存丢失后，系统可以展示最后持久化的计数并标明滞后，同时暂停点赞写入。没有持久化明细，就<strong>无法精确恢复成员或重建总数</strong>。入口恢复检查是部署必须提供的保证，上面的 Lua 不负责检测重启或重建数据。缺少明细时，只能保持只读；或者由产品明确开启新一代，清零计数与成员，并隔离旧批次，不能自动接着写。</p><p>如果要求“已接收的点赞不丢”，就要先把唯一的成员事实和 outbox 持久化提交，再异步生成计数投影。接口确认接收的时点也随之改变。</p></div><div class="lang-en"><p><strong>Accepted does not mean durable:</strong> A8 permits losing memory membership and unflushed batches. Ten seconds is a normal interval; backlog widens the loss window, while replication/AOF choices change it. <a href="#ref-10">[10]</a> 1,000 dirty comments per ten seconds means about 100 count transactions/s, without removing 5,787/s membership updates. After state loss, show the persisted count as stale and pause writes. Without durable facts, <strong>exact membership and totals cannot be rebuilt</strong>. The recovery gate is a deployment contract; this Lua does not detect restarts or rebuild facts. Without facts, stay read-only or explicitly reset the product to a fresh generation with zero count/members and fenced old batches. Never resume automatically. Lossless acceptance requires durable unique membership plus outbox before asynchronous projection.</p></div></div></section>
-<section><h2><span class="lang-zh">16.5 · 审核：先保存投递意图，再拒绝过时结果</span><span class="lang-en">16.5 · Moderation: commit intent, then fence stale decisions</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">16.5 · 审核：先保存投递意图，再拒绝过时结果</span><span class="lang-en">16.5 · Moderation: commit intent, then fence stale decisions</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">审核不在发评请求线程里</span><span class="lang-en">Start with a moderation request</span></p>
         <div class="plot">
-          <svg viewBox="0 0 615 368" class="board" style="--drawing-width:615" role="img" aria-labelledby="d5s1t d5s1d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s1t d5s1d">
             <title id="d5s1t">审核不在发评请求线程里 / Start with a moderation request</title>
             <desc id="d5s1d">入口鉴权限流，服务检查帖子权限、参数和回复目标；请求不调用审核模型。 Edge authenticates and limits entry. The API validates post access, input and the reply target without waiting for a moderation model.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d5s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d5s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d5s1.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch16/d5s1.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <text x="25" y="142" class="key"><tspan class="lang-zh">提交前检查</tspan> <tspan class="lang-en">Before submission</tspan></text>
+            <text x="689" y="142" class="value" text-anchor="end">POST · key k</text>
+            <rect x="25" y="164" width="664" height="174" rx="8" class="sheet"/>
+            <path d="M25 222 H689 M25 280 H689 M211 164 V338" class="rule"/>
+            <text x="45" y="199" class="key">Edge</text>
+            <text x="45" y="257" class="key">Comment API</text>
+            <text x="45" y="315" class="value">parent = 101</text>
+            <text x="232" y="199"><tspan class="lang-zh">身份与配额</tspan> <tspan class="lang-en">Identity and rate limit</tspan></text>
+            <text x="232" y="257"><tspan class="lang-zh">帖子权限、参数、正文长度</tspan> <tspan class="lang-en">Post access, input, length</tspan></text>
+            <text x="232" y="315" class="value">visible · root 100 ever_public</text>
+            <g class="paired focus-text">
+              <text x="357" y="384" class="lang-zh">审核在提交后异步执行，请求不等待模型</text>
+              <text x="357" y="384" class="lang-en">Moderation runs asynchronously after commit. No model wait.</text>
+            </g>
+            <path d="M357 417 V493" class="rule"/>
+            <g class="paired field">
+              <text x="181" y="444" class="lang-zh">作者私查</text>
+              <text x="181" y="444" class="lang-en">Author status</text>
+            </g>
+            <g class="paired field">
+              <text x="533" y="444" class="lang-zh">公共列表</text>
+              <text x="533" y="444" class="lang-en">Public list</text>
+            </g>
+            <text x="181" y="485" class="value key" text-anchor="middle">pending</text>
+            <text x="533" y="485" class="failure" text-anchor="middle"><tspan class="lang-zh">不展示</tspan> <tspan class="lang-en">Not listed</tspan></text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">本章选择先审后发：公众看不到待审正文，作者可以查看自己的审核进度。同步路径只做鉴权、限流和参数校验，图中没有等待模型审核的同步调用。</span> <span class="lang-en">Choose pre-publish moderation: pending is private to the author. API handles authorization, limits and validation; there is no synchronous model call.</span></figcaption>
@@ -619,11 +1036,35 @@ COMMIT;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">正文和投递意图共用一次提交</span><span class="lang-en">Commit the comment and delivery intent together</span></p>
         <div class="plot">
-          <svg viewBox="0 0 651 480" class="board" style="--drawing-width:651" role="img" aria-labelledby="d5s2t d5s2d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s2t d5s2d">
             <title id="d5s2t">正文和投递意图共用一次提交 / Commit the comment and delivery intent together</title>
             <desc id="d5s2d">同帖主库在同一事务中保存待审评论、幂等回执和 outbox；提交回包到服务后，待投递事件不依赖服务继续存活。 One transaction on the post shard commits the pending comment, receipt and outbox. After commit the intent survives an API crash.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d5s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d5s2.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d5s2.parchment.svg" x="0" y="7" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch16/d5s2.dracula.svg" x="0" y="7" width="714" height="106"/>
+            <path d="M621 89 V140 H357 V89" class="route" stroke-dasharray="6 4"/>
+            <path d="M352 96 l5 -7 5 7" class="route"/>
+            <text x="490" y="128" class="key" text-anchor="middle">COMMIT</text>
+            <text x="25" y="189" class="key">Primary · <tspan class="lang-zh">同帖分片</tspan> <tspan class="lang-en">Post shard</tspan></text>
+            <text x="689" y="189" class="value" text-anchor="end">post guard · 1 TX</text>
+            <rect x="25" y="211" width="664" height="180" rx="10" class="record" stroke-dasharray="6 4"/>
+            <path d="M44 271 H670 M44 331 H670" class="rule"/>
+            <text x="44" y="248" class="value">Comment 103</text>
+            <text x="670" y="248" class="value" text-anchor="end">pending · body · v1</text>
+            <text x="44" y="308" class="value">Receipt</text>
+            <text x="670" y="308" class="value" text-anchor="end">(post, author, k) → 103</text>
+            <text x="44" y="368" class="value">Audit outbox</text>
+            <text x="670" y="368" class="value focus-text" text-anchor="end">event e1 · 103 · v1 · digest</text>
+            <path d="M357 411 V490" class="rule"/>
+            <g class="paired failure">
+              <text x="180" y="442" class="lang-zh">提交后 API 崩溃</text>
+              <text x="180" y="442" class="lang-en">API crashes after commit</text>
+            </g>
+            <g class="paired key">
+              <text x="533" y="442" class="lang-zh">转发器仍可读 e1</text>
+              <text x="533" y="442" class="lang-en">Relay can still poll e1</text>
+            </g>
+            <text x="180" y="483" class="field" text-anchor="middle"><tspan class="lang-zh">不直接发队列</tspan> <tspan class="lang-en">No dual write</tspan></text>
+            <text x="533" y="483" class="value focus-text" text-anchor="middle">e1 · unsent</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">API 在同一事务中写入正文和审核 outbox。提交成功后，即使 API 立即崩溃，转发程序 relay 以后仍能读到待投递记录并继续发送；这消除了分两次写数据库和队列时的丢消息窗口。[6]</span> <span class="lang-en">One transaction writes body and outbox. After commit, delivery intent survives an API crash and can be polled later. This closes the dual-write lost-message window. [6]</span></figcaption>
@@ -631,11 +1072,31 @@ COMMIT;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">202 不是审核通过</span><span class="lang-en">Return acceptance without waiting for moderation</span></p>
         <div class="plot">
-          <svg viewBox="0 0 856 762" class="board" style="--drawing-width:856" role="img" aria-labelledby="d5s3t d5s3d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s3t d5s3d">
             <title id="d5s3t">202 不是审核通过 / Return acceptance without waiting for moderation</title>
             <desc id="d5s3d">主库确认提交，服务经入口返回 202 与 comment_id。相同作用域的同键、同意图重试可取回同一结果。 Primary confirms commit before the API returns 202 and the comment ID via Edge. A matching scoped key and intent recover that receipt on retry.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d5s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d5s3.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d5s3.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch16/d5s3.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <text x="533" y="108" class="value key" text-anchor="middle">post + author</text>
+            <text x="533" y="138" class="value key" text-anchor="middle">+ key k</text>
+            <g class="paired field">
+              <text x="533" y="183" class="lang-zh">核对意图摘要</text>
+              <text x="533" y="183" class="lang-en">Match intent hash</text>
+            </g>
+            <rect x="106" y="215" width="150" height="146" rx="8" class="record" stroke-dasharray="6 4"/>
+            <text x="181" y="246" class="value" text-anchor="middle">body · v1</text>
+            <text x="181" y="276" class="value" text-anchor="middle">receipt: 103</text>
+            <text x="181" y="306" class="value" text-anchor="middle">outbox: e1</text>
+            <text x="181" y="337" class="key" text-anchor="middle">1 TX</text>
+            <g class="paired field">
+              <text x="533" y="394" class="lang-zh">同键同意图重试</text>
+              <text x="533" y="394" class="lang-en">Matching retry</text>
+            </g>
+            <text x="533" y="435" class="value focus-text" text-anchor="middle">202 · id 103</text>
+            <g class="paired failure">
+              <text x="533" y="475" class="lang-zh">异意图拒绝</text>
+              <text x="533" y="475" class="lang-en">Reject changes</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">返回 202 表示已接收，不表示已经公开。客户端超时后，应使用同一个幂等请求键重试；这个键与帖子、用户及完整操作意图的摘要绑定，匹配时返回同一个 comment_id。</span> <span class="lang-en">202 means accepted, not public. A timed-out retry uses the same idempotency key bound to post, user and the complete intent digest, returning the same comment_id.</span></figcaption>
@@ -643,23 +1104,68 @@ COMMIT;
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">谁把已提交记录送进队列？</span><span class="lang-en">Relay only committed events</span></p>
         <div class="plot">
-          <svg viewBox="0 0 898 762" class="board" style="--drawing-width:898" role="img" aria-labelledby="d5s4t d5s4d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s4t d5s4d">
             <title id="d5s4t">谁把已提交记录送进队列？ / Relay only committed events</title>
             <desc id="d5s4d">转发器在主库提交后轮询 outbox，用事件 ID 和内容版本异步发布。队列确保持久接收后才回 ACK；回包丢失可能导致重投。 After the primary commits, the relay polls the outbox and publishes the event ID and content version. Only durable reception earns a queue ACK; losing it can cause redelivery.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d5s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d5s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d5s4.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch16/d5s4.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <g class="paired key">
+              <text x="533" y="127" class="lang-zh">只取已提交事件</text>
+              <text x="533" y="127" class="lang-en">Committed only</text>
+            </g>
+            <text x="533" y="181" class="value" text-anchor="middle">e1 · 103 · v1</text>
+            <g class="paired field">
+              <text x="533" y="259" class="lang-zh">队列先持久接收</text>
+              <text x="533" y="259" class="lang-en">Persist before ACK</text>
+            </g>
+            <g class="paired field">
+              <text x="181" y="268" class="lang-zh">API 不直接入队</text>
+              <text x="181" y="268" class="lang-en">No API enqueue</text>
+            </g>
+            <g class="paired failure">
+              <text x="181" y="331" class="lang-zh">确认丢失则重投</text>
+              <text x="181" y="331" class="lang-en">Lost ACK: resend</text>
+            </g>
+            <text x="181" y="373" class="value focus-text" text-anchor="middle">e1 · 103 · v1</text>
+            <g class="paired field">
+              <text x="181" y="427" class="lang-zh">消费者需幂等</text>
+              <text x="181" y="427" class="lang-en">Deduplicate</text>
+            </g>
+            <g class="paired key">
+              <text x="357" y="459" class="lang-zh">确认后标记已发</text>
+              <text x="357" y="459" class="lang-en">ACK → mark sent</text>
+            </g>
           </svg>
         </div>
-        <figcaption><span class="lang-zh">实线是提交和轮询，铜色虚线是回程，长虚线是异步发布。转发器只读已提交的 outbox，不由 API 直接入队。队列持久接收后的确认若丢失，转发器会以相同的 event_id 和内容版本重投；消费者必须幂等。</span> <span class="lang-en">Solid lines show commit and polling, copper dashes show replies, and the long dash is asynchronous publication. The relay reads the committed outbox; the API does not enqueue. A lost durable queue acknowledgement can trigger a resend with the same event_id and version, so consumers must be idempotent.</span></figcaption>
+        <figcaption><span class="lang-zh">实线是提交和轮询，短虚线是回程，长虚线是异步发布。转发器只读已提交的 outbox，不由 API 直接入队。队列持久接收后的确认若丢失，转发器会以相同的 event_id 和内容版本重投；消费者必须幂等。</span> <span class="lang-en">Solid lines show commit and polling, short dashes show replies, and the long dash is asynchronous publication. The relay reads the committed outbox; the API does not enqueue. A lost durable queue acknowledgement can trigger a resend with the same event_id and version, so consumers must be idempotent.</span></figcaption>
       </div>
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">旧审核结果不能恢复已删除正文</span><span class="lang-en">Consume, decide, and conditionally update</span></p>
         <div class="plot">
-          <svg viewBox="0 0 635 574" class="board" style="--drawing-width:635" role="img" aria-labelledby="d5s5t d5s5d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d5s5t d5s5d">
             <title id="d5s5t">旧审核结果不能恢复已删除正文 / Consume, decide, and conditionally update</title>
             <desc id="d5s5d">队列把 v8 的审核事件投递给消费者。消费者要求待审状态、版本和摘要均匹配；主库已是 deleted(v9)，所以旧通过结果无效，消费者完成处理后确认消息。 The queue delivers a v8 review. The worker requires matching pending state, version and digest; Primary already has deleted v9, so the old approval is a no-op. The worker then acknowledges the event.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d5s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d5s5.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d5s5.parchment.svg" x="0" y="0" width="714" height="491"/>
+            <image class="night" href="../assets/diagrams/ch16/d5s5.dracula.svg" x="0" y="0" width="714" height="491"/>
+            <g class="paired failure">
+              <text x="474" y="127" class="lang-zh">删除先提交</text>
+              <text x="474" y="127" class="lang-en">Delete commits first</text>
+            </g>
+            <text x="474" y="177" class="value failure" text-anchor="middle">deleted · v9</text>
+            <rect x="140" y="194" width="199" height="169" rx="8" class="record" stroke-dasharray="6 4"/>
+            <text x="239" y="225" class="key" text-anchor="middle">post guard</text>
+            <text x="239" y="260" class="value" text-anchor="middle">pending</text>
+            <text x="239" y="293" class="value" text-anchor="middle">version = 8</text>
+            <text x="239" y="326" class="value" text-anchor="middle">digest = reviewed</text>
+            <g class="paired failure">
+              <text x="474" y="386" class="lang-zh">不恢复正文</text>
+              <text x="474" y="386" class="lang-en">No revival</text>
+            </g>
+            <g class="paired key">
+              <text x="474" y="443" class="lang-zh">不重复加数</text>
+              <text x="474" y="443" class="lang-en">No extra count</text>
+            </g>
+            <text x="357" y="496" class="field" text-anchor="middle">1,157/s − 1,000/s ≈ +157/s · <tspan class="lang-zh">审核积压</tspan> <tspan class="lang-en">Backlog growth</tspan></text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">队列异步投递 v8，审核 Worker 再向 Primary 做条件更新。此例中删除已提交为 v9，旧通过结果不改状态，也不重新公开正文。按假设，每秒处理 1,000 条、到达约 1,157 条，积压每秒约增加 157 条，需要扩容或收紧写入口。</span> <span class="lang-en">The queue delivers v8 asynchronously; the worker attempts a conditional update at Primary. Deletion already committed as v9, so the stale approval changes nothing and does not republish the body. With assumed service at 1,000/s and arrivals at 1,157/s, backlog grows by about 157/s.</span></figcaption>
@@ -706,15 +1212,38 @@ apply_decision(trusted_event, approved):
 # Edit/delete increments content version, changes status, emits outbox together.
 # Deleted: clear body, profile and quote payloads; retain structural ids only.
 # Visibility-count consumers persist (event_id, effect) with increment together.</code></pre><div class="bilingual"><div class="lang-zh"><p><strong>把删除与审核结果的先后顺序各走一次。</strong>如果 approve(v8) 先到，系统先公开 v8，后续删除再把它推进到 deleted(v9)，并清除正文。如果删除先到，旧审核结果的更新条件就不匹配，既不会恢复正文，也不会再次增加可见回复数。重复的通过结果同样无效，因为评论已不再处于 pending。编辑会先把评论改为 pending(v9)，使旧版本结果失效。消费可见性事件来更新回复数时，也必须把唯一 event_id 与增减操作放在同一事务中。</p><p>A9 假设的处理能力为 10×100=1,000 条/秒，低于峰值 1,157.407 条/秒，持续十分钟会积压 (1,157.407−1,000)×600≈94,444 条。若增加到 20 个 Worker，假设总能力为 2,000 条/秒，峰值利用率约为 57.9%。运行时要监控最老待审任务的等待时间、失败重试情况和 outbox 滞后；异常任务进入可追踪的失败状态。如果改为先发后审，虽然减少了等待，却会增加违规内容曝光和撤回成本，需要另行约定产品策略。</p></div><div class="lang-en"><p><strong>Failure trace:</strong> if approve(v8) wins, it publishes before delete advances to deleted(v9) and clears the body. If delete wins, stale approval does not match: no revival or extra visible-reply increment. Duplicate approvals are no-ops after leaving pending. Editing advances to pending(v9), fencing old decisions too. Count consumers commit unique event_id and arithmetic together.</p><p>Ten workers at 100/s provide 1,000/s below the 1,157.407/s peak. Ten-minute backlog is (1,157.407−1,000)×600≈94,444. Twenty assumed workers provide 2,000/s at about 57.9% peak utilization. Monitor oldest pending, retry/failure state and outbox age. Post-publish moderation reduces waiting but adds exposure and withdrawal cost, requiring a different product policy.</p></div></div></section>
-<section><h2><span class="lang-zh">16.6 · 缓存故障：限制回源，也限制旧正文的寿命</span><span class="lang-en">16.6 · Cache failure: quotas, stale fills and withdrawal</span></h2><figure class="deck d2-deck">
+<section><h2><span class="lang-zh">16.6 · 缓存故障：限制回源，也限制旧正文的寿命</span><span class="lang-en">16.6 · Cache failure: quotas, stale fills and withdrawal</span></h2><figure class="deck d2-deck dg-v2">
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">能否发送旧正文，由谁决定？</span><span class="lang-en">Start at the same public boundary</span></p>
         <div class="plot">
-          <svg viewBox="0 0 611 368" class="board" style="--drawing-width:611" role="img" aria-labelledby="d6s1t d6s1d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s1t d6s1d">
             <title id="d6s1t">能否发送旧正文，由谁决定？ / Start at the same public boundary</title>
             <desc id="d6s1d">客户端经入口发起读取。服务鉴权，并按服务端最后发送旧正文不超过五秒的目标检查可见性与截止时间。 A read enters via Edge. Authorization and the deadline for a safe server send remain the API’s responsibility. Five seconds is a target, not permission to serve stale bodies indefinitely.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d6s1.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d6s1.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d6s1.parchment.svg" x="0" y="8" width="714" height="106"/>
+            <image class="night" href="../assets/diagrams/ch16/d6s1.dracula.svg" x="0" y="8" width="714" height="106"/>
+            <g class="paired key">
+              <text x="357" y="139" class="lang-zh">每次检查帖子权限与公开范围，命中也不例外</text>
+              <text x="357" y="139" class="lang-en">Authorize the post and filter for public access, even on a cache hit.</text>
+            </g>
+            <rect x="25" y="188" width="664" height="153" rx="10" class="record"/>
+            <text x="45" y="225" class="value">started</text>
+            <text x="669" y="225" class="key" text-anchor="end"><tspan class="lang-zh">新权威查询开始前</tspan> <tspan class="lang-en">Before a fresh Primary query</tspan></text>
+            <path d="M45 246 H669" class="rule"/>
+            <text x="357" y="282" class="value result" text-anchor="middle">not_after = started + (5 s − margin)</text>
+            <text x="357" y="319" class="field" text-anchor="middle">margin = <tspan class="lang-zh">时钟误差 + 发送余量</tspan> <tspan class="lang-en">clock error + send margin</tspan></text>
+            <rect x="25" y="363" width="319" height="81" rx="8" class="sheet"/>
+            <rect x="370" y="363" width="319" height="81" rx="8" class="denied"/>
+            <g class="paired">
+              <text x="184" y="396" class="lang-zh">发送前复查，复制不续期</text>
+              <text x="184" y="396" class="lang-en">Recheck before send. Never renew.</text>
+            </g>
+            <text x="184" y="431" class="value key" text-anchor="middle">safe_to_send(not_after)</text>
+            <g class="paired failure">
+              <text x="529" y="396" class="lang-zh">过期或余量不足</text>
+              <text x="529" y="396" class="lang-en">Expired or unsafe</text>
+            </g>
+            <text x="529" y="431" class="value failure" text-anchor="middle">503 · no body</text>
+            <text x="357" y="484" class="focus-text" text-anchor="middle"><tspan class="lang-zh">撤回至最后发送旧正文的目标</tspan> <tspan class="lang-en">Withdrawal to last stale send</tspan> ≤ 5 s</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">这组故障图沿用相同节点与请求链。正文删除后，不能因为帖子热门就无限使用旧缓存；服务端继续发送旧正文的窗口不超过 5 秒，是本章需要实现并监控的目标。</span> <span class="lang-en">The failure diagram preserves names and request path. Removed content cannot be served indefinitely as a hot stale value; A10 sets a ≤5 s withdrawal target.</span></figcaption>
@@ -722,11 +1251,25 @@ apply_decision(trusted_event, approved):
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">缓存故障先在哪一跳处理？</span><span class="lang-en">A cache failure stops at the API first</span></p>
         <div class="plot" data-origin-tree>
-          <svg viewBox="0 0 825 999" class="board" style="--drawing-width:825" role="img" aria-labelledby="d6s2t d6s2d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s2t d6s2d">
             <title id="d6s2t">缓存故障先在哪一跳处理？ / A cache failure stops at the API first</title>
             <desc id="d6s2d">客户端经 Edge 发起 GET；Comment API 鉴权后查列表缓存。可安全发送的命中经 Edge 返回；图中高亮的是缓存不可用这一支：API 不发旧正文，转到共享页面额度判断。 Client sends GET through Edge. After post authorization, Comment API checks the list cache. A send-safe hit returns through Edge; the highlighted cache outage takes the API to the shared origin-permit decision without serving a stale body.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d6s2.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d6s2.dracula.svg" width="100%" height="100%"/>
+            <text x="25" y="41" class="value">GET /comments</text>
+            <text x="689" y="41" class="key" text-anchor="end">Client → Edge → Comment API</text>
+            <text x="25" y="83" class="field"><tspan class="lang-zh">已通过帖子鉴权</tspan> <tspan class="lang-en">Post access verified</tspan></text>
+            <text x="689" y="83" class="value key" text-anchor="end">≤ 600 pages/s · global</text>
+            <image class="paper" href="../assets/diagrams/ch16/d6s2.parchment.svg" x="0" y="97" width="714" height="246"/>
+            <image class="night" href="../assets/diagrams/ch16/d6s2.dracula.svg" x="0" y="97" width="714" height="246"/>
+            <path d="M25 353 H689" class="rule"/>
+            <g class="paired focus-text">
+              <text x="357" y="391" class="lang-zh">缓存不可用：API 不发旧页，先申请全局额度</text>
+              <text x="357" y="391" class="lang-en">Outage: no stale fallback. The API must request a permit.</text>
+            </g>
+            <g class="paired field">
+              <text x="357" y="448" class="lang-zh">获准也只取公开页，deleted v9 不含正文</text>
+              <text x="357" y="448" class="lang-en">On a permit, read a public page. No body for deleted v9.</text>
+            </g>
+            <text x="357" y="492" class="key" text-anchor="middle">Comment API → Edge → Client</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">粗线标出缓存不可用这一支。与可安全发送的缓存命中不同，故障先回到 Comment API，由它申请回源额度；缓存不直接回应客户端，API 也不放行未经检查的旧正文。</span> <span class="lang-en">The heavy branch follows a cache outage. Unlike a send-safe hit, an outage returns control to Comment API, which must obtain an origin permit. The cache does not reply to the client, and the API cannot serve an unchecked stale body.</span></figcaption>
@@ -734,11 +1277,23 @@ apply_decision(trusted_event, approved):
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">只有获准的请求才查主库</span><span class="lang-en">Admit a bounded authoritative read</span></p>
         <div class="plot" data-origin-tree>
-          <svg viewBox="0 0 825 999" class="board" style="--drawing-width:825" role="img" aria-labelledby="d6s3t d6s3d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s3t d6s3d">
             <title id="d6s3t">只有获准的请求才查主库 / Admit a bounded authoritative read</title>
             <desc id="d6s3d">同一棵树高亮获准分支：全局每秒共享最多 600 个页面额度。获准才由 API 新查主库；已删除的 v9 不返回正文。无额度不查库，返回 503 和 Retry-After。 The same tree highlights the yes branch of the shared 600-pages/s gate. Only a permit lets the API start a fresh Primary read; deleted v9 contributes no body. Without a permit there is no query, only 503 with Retry-After.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d6s3.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d6s3.dracula.svg" width="100%" height="100%"/>
+            <text x="25" y="41" class="value">GET /comments</text>
+            <text x="689" y="41" class="key" text-anchor="end">Client → Edge → Comment API</text>
+            <text x="25" y="83" class="field"><tspan class="lang-zh">已通过帖子鉴权</tspan> <tspan class="lang-en">Post access verified</tspan></text>
+            <text x="689" y="83" class="value key" text-anchor="end">≤ 600 pages/s · global</text>
+            <image class="paper" href="../assets/diagrams/ch16/d6s3.parchment.svg" x="0" y="97" width="714" height="246"/>
+            <image class="night" href="../assets/diagrams/ch16/d6s3.dracula.svg" x="0" y="97" width="714" height="246"/>
+            <path d="M25 353 H689" class="rule"/>
+            <g class="paired focus-text">
+              <text x="357" y="391" class="lang-zh">获准：API 新查主库，只发可见正文</text>
+              <text x="357" y="391" class="lang-en">Permit granted: the API reads Primary. Only visible bodies qualify.</text>
+            </g>
+            <text x="25" y="444" class="value failure">deleted v9 → no body</text>
+            <text x="689" y="444" class="field" text-anchor="end"><tspan class="lang-zh">页面预算，不是全库上限</tspan> <tspan class="lang-en">Page quota, not all DB work</tspan></text>
+            <text x="357" y="492" class="key" text-anchor="middle">Comment API → Edge → Client</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">在同一棵树上继续沿粗线看：这一请求取得额度，API 才新查主库；visible 条件排除已删除的 v9 正文。冷页、展开回复和计数刷库也会消耗资源，600 页/秒只是共享页面查询预算，不是数据库全部操作的上限。</span> <span class="lang-en">Continue along the heavy branch of the same tree: this request gets a permit, so the API starts a fresh Primary read. The visible predicate excludes the body of deleted v9. Cold pages, expansion and counter flushes also use resources; 600 pages/s is a shared page-query budget, not a cap on all database operations.</span></figcaption>
@@ -756,11 +1311,50 @@ apply_decision(trusted_event, approved):
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">旧查询迟到，为什么不能回填？</span><span class="lang-en">Coalesce hot misses and fence refill</span></p>
         <div class="plot">
-          <svg viewBox="0 0 920 838" class="board" style="--drawing-width:920" role="img" aria-labelledby="d6s4t d6s4d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s4t d6s4d">
             <title id="d6s4t">旧查询迟到，为什么不能回填？ / Coalesce hot misses and fence refill</title>
             <desc id="d6s4d">只有同键持有者持有效代际且获全局配额才回源。一次失效原子换代并删页；迟到 v8 的旧 token 在原子回填时被拒绝。 A per-key owner still needs a global origin permit. Invalidation rotates the token and deletes the entry atomically. A late v8 fill fails the atomic check-and-write and never renews the deadline.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d6s4.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d6s4.dracula.svg" width="100%" height="100%"/>
+            <image class="paper" href="../assets/diagrams/ch16/d6s4.parchment.svg" x="0" y="0" width="714" height="514"/>
+            <image class="night" href="../assets/diagrams/ch16/d6s4.dracula.svg" x="0" y="0" width="714" height="514"/>
+            <g class="paired field">
+              <text x="181" y="109" class="lang-zh">若独立回源且满额</text>
+              <text x="181" y="109" class="lang-en">Full cap, no merge</text>
+            </g>
+            <text x="181" y="148" class="value" text-anchor="middle">8,681 − 600</text>
+            <text x="181" y="182" class="failure" text-anchor="middle">≈ 8,081/s <tspan class="lang-zh">拒</tspan> <tspan class="lang-en">denied</tspan></text>
+            <g class="paired field">
+              <text x="533" y="117" class="lang-zh">同键合并</text>
+              <text x="533" y="117" class="lang-en">One key only</text>
+            </g>
+            <g class="paired key">
+              <text x="533" y="181" class="lang-zh">仍需全局额度</text>
+              <text x="533" y="181" class="lang-en">Permit still needed</text>
+            </g>
+            <g class="paired failure">
+              <text x="533" y="242" class="lang-zh">v9 删除已提交</text>
+              <text x="533" y="242" class="lang-en">Delete v9 commits</text>
+            </g>
+            <g class="paired key">
+              <text x="533" y="296" class="lang-zh">换代与删页原子执行</text>
+              <text x="533" y="296" class="lang-en">Atomic drop + rotate</text>
+            </g>
+            <g class="paired key">
+              <text x="181" y="358" class="lang-zh">同代才原子写入</text>
+              <text x="181" y="358" class="lang-en">Atomic fenced fill</text>
+            </g>
+            <g class="paired failure">
+              <text x="181" y="417" class="lang-zh">失配：不写 v8</text>
+              <text x="181" y="417" class="lang-en">Mismatch: no fill</text>
+            </g>
+            <g class="paired focus-text">
+              <text x="533" y="419" class="lang-zh">拒填不等于拒发</text>
+              <text x="533" y="419" class="lang-en">Fill ≠ send</text>
+            </g>
+            <text x="533" y="455" class="value" text-anchor="middle">not_after</text>
+            <g class="paired field">
+              <text x="533" y="486" class="lang-zh">原期限内再检查</text>
+              <text x="533" y="486" class="lang-en">Recheck old cutoff</text>
+            </g>
           </svg>
         </div>
         <figcaption><span class="lang-zh">整层缓存故障时，每秒约有 8,681 次列表请求尝试回源。若这些请求都需独立回源，且每秒 600 页的额度全部用满，仍约有 8,081 次/秒因超额被拒绝。600 是获准回源的上限；放行更少时，额度拒绝会更多，获准请求仍可能失败。同键请求合并不能代替全局回源限流；旧 v8 的回填也要通过代际检查。</span> <span class="lang-en">A whole-cache outage sends about 8,681 list requests/s toward origin. If each requires a separate origin read and the full 600 pages/s allowance is used, about 8,081/s are still rejected as excess. Admitting fewer requests increases quota rejections; admitted reads can also fail. Per-key coalescing is not a global cap, and stale v8 fills require a generation check.</span></figcaption>
@@ -768,11 +1362,22 @@ apply_decision(trusted_event, approved):
       <div class="slide">
         <p class="frame-title"><span class="lang-zh">获准与超额是两次不同请求</span><span class="lang-en">Two requests, two admission outcomes</span></p>
         <div class="plot">
-          <svg viewBox="0 0 759 1121" class="board" style="--drawing-width:759" role="img" aria-labelledby="d6s5t d6s5d">
+          <svg viewBox="0 0 714 514" class="board" style="--drawing-width:714" role="img" aria-labelledby="d6s5t d6s5d">
             <title id="d6s5t">获准与超额是两次不同请求 / Two requests, two admission outcomes</title>
             <desc id="d6s5d">A、B 是经 Client → Edge → API 到达的独立 GET。A 获准查主库，发送前仍安全才经 Edge 返回 200；若过期则 503，不发正文。B 超额不查主库，经同一 Edge 返回 503 和 Retry-After。 A and B are separate GETs via Client → Edge → API. A gets a fresh Primary page and returns 200 via Edge only if still send-safe; expiry would mean 503 without the body. B is over quota, skips Primary and returns 503 with Retry-After via the same Edge.</desc>
-            <image class="paper" href="../assets/diagrams/ch16/d6s5.parchment.svg" width="100%" height="100%"/>
-            <image class="night" href="../assets/diagrams/ch16/d6s5.dracula.svg" width="100%" height="100%"/>
+            <text x="25" y="39" class="key"><tspan class="lang-zh">两次独立请求</tspan> <tspan class="lang-en">Separate GETs</tspan></text>
+            <text x="689" y="39" class="key" text-anchor="end">Client → Edge → Comment API</text>
+            <text x="357" y="83" class="value" text-anchor="middle">A · GET      ≤ 600 pages/s      B · GET</text>
+            <image class="paper" href="../assets/diagrams/ch16/d6s5.parchment.svg" x="0" y="84" width="714" height="358"/>
+            <image class="night" href="../assets/diagrams/ch16/d6s5.dracula.svg" x="0" y="84" width="714" height="358"/>
+            <path d="M242 345 H689" class="rule"/>
+            <text x="467" y="383" class="value key" text-anchor="middle">safe_to_send(not_after)</text>
+            <g class="paired field">
+              <text x="467" y="420" class="lang-zh">到期不发正文，超额不查主库</text>
+              <text x="467" y="420" class="lang-en">Expiry: no body. Over quota: no read.</text>
+            </g>
+            <path d="M25 457 H689" class="rule"/>
+            <text x="357" y="491" class="key" text-anchor="middle">Comment API → Edge → Client</text>
           </svg>
         </div>
         <figcaption><span class="lang-zh">A、B 各发一次 GET，不是先成功再失败。A 沿实线取得额度，查到公开页，且发送前未过期，才经 Edge 返回 200；若过期则返回 503，不发正文。B 沿虚线被拒，不查主库，经同一入口返回 503 和 Retry-After。</span> <span class="lang-en">A and B each send one GET. On the solid path A gets a permit, reads a public page and passes the send-deadline check before returning 200 via Edge. Expiry would instead mean 503 without the body. On the dashed path B is denied, skips Primary and returns 503 with Retry-After via the same Edge.</span></figcaption>
